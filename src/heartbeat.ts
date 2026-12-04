@@ -1,5 +1,5 @@
 // Other chats: each chat running the Yard publishes a heartbeat and reads the
-// others' (PLAN 4.4). Ported from Signalbox 2 (hooks/heartbeat.ts), MIT.
+// others' (PLAN 4.4). Ported from Signalbox 2 (hooks/heartbeat.ts).
 // The files live outside every repository, one per session, under
 // the user's .claude folder: <home>/.claude/oh-my-clawd/<repo key>/<session>.json,
 // so a repository is never written and each file has one writer. This module is

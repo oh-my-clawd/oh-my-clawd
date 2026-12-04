@@ -740,11 +740,15 @@ export const register: Register = (on, options) => {
     return next(lines.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...lines] })
   }).catch(($, e, next) => next(e))
 
-  // Every chat is told once that tickets are on and how to use them: a session-scoped section, nothing where they are off.
+  // Add the session rules only when this chat has ticket or guided set-up instructions.
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
     const text = await ticketPromptNote($)
-    return { ...composed, sections: [...composed.sections, { id: 'oh-my-clawd:rules', text: rulesText(), scope: 'session' }, ...(text === undefined ? [] : [{ id: 'oh-my-clawd:tickets', text, scope: 'session' as const }])] }
+    if (text === undefined) return composed
+    return { ...composed, sections: [...composed.sections,
+      { id: 'oh-my-clawd:rules', text: rulesText(), scope: 'session' },
+      { id: 'oh-my-clawd:tickets', text, scope: 'session' },
+    ] }
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'clawd' }, async ($, e) => {

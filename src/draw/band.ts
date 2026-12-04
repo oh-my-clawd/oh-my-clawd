@@ -90,7 +90,7 @@ function bandCritterState(yard: Yard, band: Band, noted: boolean): BandCritter |
 }
 
 /**
- * Poses are held (quick changes looked "a little bit too haphazard"): each pose the critter takes is shown for at least `holdMs`, and the next is cued after it,
+ * Poses are held, because quick changes looked restless. Each pose the critter takes is shown for at least `holdMs`, and the next is cued after it,
  * so the changes still read as a sequence. At most `waiting` poses queue; past that the ones in between are dropped (the first and the newest stay),
  * so he is never more than about `holdMs` x `waiting` behind. A tool tile therefore stays for 2 s even when the call was quick.
  */

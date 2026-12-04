@@ -3192,7 +3192,7 @@ export async function ticketBriefingNote($: EngineInterface): Promise<string | u
   }
 }
 
-/** The section every chat's system prompt gets where tickets are on, so it knows the tool exists; nothing where they are off. */
+/** Session instructions for tickets, the current guided step or the guided chat's saved release command. */
 export async function ticketPromptNote($: EngineInterface): Promise<string | undefined> {
   try {
     if (setupOwner?.guided && setupOwner.session === session && currentGuideStep()) {

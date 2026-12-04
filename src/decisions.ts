@@ -1,6 +1,6 @@
 // Decisions: everything waiting on the person, as signals. Pure: no engine, no
 // clock, no files. Ported from Signalbox 2 (hooks/decisions.ts, hooks/needs.ts),
-// MIT, with the log moved out of `.git`:
+// with the log moved out of `.git`:
 // one file per session at <.claude>/oh-my-clawd/<repo key>/decisions/<session>.jsonl,
 // rewritten whole by its one writer, merged by every reader.
 //

@@ -40,29 +40,29 @@ Fair warning: it is an alpha, and very much a work in progress. It was built by 
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**. Click **Add marketplace**, enter `oh-my-clawd/oh-my-clawd`, then click **Add plugin**.
 
-Start a new chat in a Git repository and type `/clawd`. Claude Code Desktop shows the pictures. The terminal uses text for the band.
+Start a new chat in a Git repository and type `/clawd`. Claude Code Desktop shows the pictures. The terminal uses text for the band. Only chats in the Claude desktop app can save tickets, questions and set-up choices because saving needs a desktop session ID.
 
 For chat titles and answer delivery checks that read transcripts, Claude Code needs `node` (Node.js 24 or later) on its PATH.
 
 ## First run
 
-The first chat to show the band in a new repository asks up to three questions. Each has a default and a **Skip** button.
+The first chat in a new project asks **Want the guided start?** Choose **Skip** to carry on without the guide. Choose **Guide me** and the band asks **Who leads this project?** Pick **Director** or **Conductor**. The chat asks **What are we building?** and **What do we call it?** It helps you choose a folder and set up Git if needed.
 
-1. **Is this chat the one you steer from?** The default is **Yes**, so this chat coordinates work across the repository.
-2. **Which parts of the project are lanes?** The default suggests up to three top-level folders with the most tracked files. Accept the suggestion, enter folder names, or choose **One lane** to use the repository name.
-3. **How does a change go live here?** Enter the command your project uses or choose **Nothing yet**, the default. The coordinating chat uses this command only after you answer Yes on its go-live card.
+The chat suggests lanes and the band asks **Assemble this crew?** Choose **Assemble** and this chat starts a lead chat for each lane and a Scribe chat. Choose **Change it** to say who should join. The chat proposes the first tickets for your approval. For **How do changes reach users?**, choose **Nothing yet** or **Type it** to enter a command.
 
-You can start working before you answer. The initial setup uses one lane named after the repository, this chat as the coordinating chat and no go-live command. **Skip** leaves the current choice in place. To edit your choices later, open **Crew → Set-up**. An existing `tracks.json` or `signalbox.tracks.json` supplies the lanes and bypasses the first-run questions.
+Change your choices later in **Crew → Set-up**. If `tracks.json` or `signalbox.tracks.json` already defines lanes, the band uses them and skips the guide.
 
 ## Local data and motion
 
-The plugin reads Git and writes its own local data, including chat heartbeats, tickets, decisions, set-up answers and the activity log, in the `oh-my-clawd/` subfolder of your Claude config directory (`~/.claude/` by default, or `CLAUDE_CONFIG_DIR`). Merge analysis uses a scratch bare repository in the system temp folder. The plugin never fetches from Git remotes. It reads the remote information already stored in your local repository. Actions in the panel go to the coordinating chat. The plugin itself never changes, merges or releases your repository.
+The plugin reads Git, Claude Code chat transcripts, the Claude desktop app’s session records and chat list, and Codex session logs. It reads these only on this computer. It writes its own local data, including chat heartbeats, tickets, decisions, set-up answers and the activity log, in the `oh-my-clawd/` subfolder of your Claude config directory (`~/.claude/` by default, or `CLAUDE_CONFIG_DIR`). Merge analysis uses a scratch bare repository in the system temp folder. The plugin never fetches from Git remotes. It reads the remote information already stored in your local repository. Actions in the panel go to the coordinating chat. The plugin itself never changes, merges or releases your repository.
+
+Where tickets are on, each chat gets a short set of working rules in its instructions until you run `/clawd tickets off`, unless that chat still has a guided step or a saved release command from the guide.
 
 In the plugin settings, turn **Motion** (`motion`) off for steady lights and still pictures of the current state.
 
 ## Licence
 
-The code is source-available under the Functional Source License (FSL-1.1-MIT). Each release converts to MIT two years after publication. The Clawd critters, the Interlock look and the Oh My Clawd name are excluded. [Licence](LICENSE)
+The code is source-available under the Functional Source License (FSL-1.1-MIT). Each release converts to MIT two years after publication. The Clawd critters, the Interlock look and the Oh My Clawd name are excluded from this licence. [Licence](LICENSE)
 
 Some code was adapted from Aleksei Volodin’s lot-map via Signalbox. [Third-party notices](THIRD-PARTY-NOTICES.md)
 

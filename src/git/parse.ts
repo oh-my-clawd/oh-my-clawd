@@ -1,5 +1,5 @@
 // Pure readers of git's own output. Ported from Signalbox 2 (hooks/git.ts,
-// hooks/clashes.ts), MIT. Nothing here runs a process.
+// hooks/clashes.ts). Nothing here runs a process.
 
 import { agentWorktreePrefix } from '../words.ts'
 

@@ -8,8 +8,8 @@ were derived from other MIT-licensed work, which keeps its own licence.
 Some code reached this project through Signalbox and Signalbox 2, which adapted
 it from lot-map (https://github.com/alexeyw/lot-map, 0.5.2):
 
-- the tool-sorting function `classify()` and its `str()` and `isMemoryPath`
-  helpers (`src/events.ts`), closely adapted;
+- the tool-sorting function `classify()` and its `str()` helper (`src/events.ts`)
+  and `isMemoryPath` (`src/activity.ts`), closely adapted;
 - the main-or-sub-agent test `agentId === undefined` (`hooks/register.tsx`);
 - the quiet try/catch wrapper `quietly()` (`hooks/live.ts`);
 - the idea of sorting tool calls into stations by tool family.

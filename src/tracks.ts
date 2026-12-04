@@ -1,5 +1,5 @@
 // The track file: a project's lanes. Ported from Signalbox 2 (hooks/tracks.ts,
-// hooks/paths.ts), MIT, with the faults the review found fixed:
+// hooks/paths.ts), with the faults the review found fixed:
 // every lane is read, not the first four; `uat: null` is a choice, not a gap;
 // urls, colours and `parked` are kept (F7).
 

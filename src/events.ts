@@ -1,5 +1,5 @@
 // This chat at work: pure reducers from the engine's events to actors. Ported
-// from Signalbox 2 (hooks/register.tsx classify, hooks/crew.ts), MIT;
+// from Signalbox 2 (hooks/register.tsx classify, hooks/crew.ts);
 // classify() and its helpers are closely adapted from lot-map (MIT,
 // Aleksei Volodin; see THIRD-PARTY-NOTICES.md). With the review's faults fixed: a sub-agent's calls are its own, never
 // this chat's (F1), and this chat waits on the person only when nothing it

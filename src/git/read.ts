@@ -1,7 +1,7 @@
 // Reads a repository within PLAN 4.3's budget: a fingerprint first (one
 // for-each-ref, one status), and everything else keyed by commit ids and kept
 // in a Cache, run together rather than one after another. Ported from Signalbox
-// 2 (hooks/git.ts, hooks/tracks.ts, hooks/clashes.ts), MIT, with
+// 2 (hooks/git.ts, hooks/tracks.ts, hooks/clashes.ts), with
 // the review's faults fixed: remote branches and the local-versus-remote trunk
 // are read (F5), every open branch is tested against the trunk (F4), a worktree
 // with uncommitted files is work whatever its branch, the trunk's checkout

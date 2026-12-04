@@ -1,0 +1,36 @@
+{
+  "name": "oh-my-clawd",
+  "version": "0.12.69",
+  "description": "Your repository as a live picture beside the chat: each piece of work is a car in its lane, each chat is a Clawd critter riding its car, and every decision waiting on you shows as a question.",
+  "author": {
+    "name": "Oh My Clawd",
+    "url": "https://github.com/oh-my-clawd"
+  },
+  "license": "FSL-1.1-MIT",
+  "userConfig": {
+    "pixelsPerColumn": {
+      "type": "number",
+      "title": "Pixels per pane column",
+      "default": 8.46,
+      "description": "How wide one column of the pane is, in CSS pixels. 8.46 at 100 % zoom on Windows; change it only if the yard is drawn too wide or too narrow for its pane."
+    },
+    "openOnStart": {
+      "type": "boolean",
+      "title": "Open on start",
+      "default": true,
+      "description": "Open the Oh My Clawd pane by itself in every new chat. Turn off to open it only with /clawd."
+    },
+    "motion": {
+      "type": "boolean",
+      "title": "Motion",
+      "default": true,
+      "description": "Critters breathe and cars roll. Turn off for a still picture."
+    },
+    "snaps": {
+      "type": "boolean",
+      "title": "Snaps",
+      "default": false,
+      "description": "Development: save snaps and tell the Director about new ones."
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "oh-my-clawd",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  }
+}

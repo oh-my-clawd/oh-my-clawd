@@ -1,0 +1,906 @@
+// Reads a repository within PLAN 4.3's budget: a fingerprint first (one
+// for-each-ref, one status), and everything else keyed by commit ids and kept
+// in a Cache, run together rather than one after another. Ported from Signalbox
+// 2 (hooks/git.ts, hooks/tracks.ts, hooks/clashes.ts), MIT, with
+// the review's faults fixed: remote branches and the local-versus-remote trunk
+// are read (F5), every open branch is tested against the trunk (F4), a worktree
+// with uncommitted files is work whatever its branch, the trunk's checkout
+// included (F3), a stack is no overlap (F17), an untested pair is unchecked (F9).
+
+import type { Clash } from '../../types/yard.ts'
+import { TRACK_FILES, defaultSpecs, generatedOfAttributes, isGenerated, laneByName, parseTrackFile, pickLane, type TrackSpec } from '../tracks.ts'
+import { REF_FORMAT, hashOf, isAgentBranch, linesOf, originUrl, parseAheadBehind, parseDirty, parseLeftRight, parseMergeTree, parseRefs, parseStatus, parseWorktrees, repoName, setsMergeDriver, type RefRow, type Status } from './parse.ts'
+import { readWords, worktreesNotRead } from '../words.ts'
+import { asks, gitFailure, inParallel, said, tryGit, type GitRun, type Io } from './run.ts'
+import type { TicketHistoryCache } from './ticket-history.ts'
+
+/** How many git processes run at once. */
+const WIDTH = 6
+/** Open branches whose files and merge are read at most, newest first; the one checked out here always among them. */
+const MOST_BRANCHES = 32
+/** Other worktrees' status read per refresh at most, stalest first; the first read takes them all, up to MOST_WORKTREES. */
+const MOST_STATUS = 8
+const MOST_WORKTREES = 40
+/** How long a worktree's uncommitted files are trusted. */
+const STALE_MS = 20_000
+/** Worktrees whose files are part of the fingerprint: those on an open ticket's branch, and Codex's. */
+const MOST_WATCHED = 6
+const WATCH_MS = 10_000
+/** A Codex run's worktree, as the codex plugin names it. Codex cannot commit from its sandbox, so its files are its only trace. */
+export const isCodexTree = (path: string) => /[\\/]\.claude[\\/]worktrees[\\/]codex-[^\\/]*[\\/]?$/i.test(path)
+const CODEX_STATS = 40
+/** T80: the newest write among a Codex tree's files tells a running Codex from one that ended with files left for review. */
+async function newestWrite(io: Io, path: string, files: readonly string[]): Promise<number | undefined> {
+  if (!isCodexTree(path) || io.stat === undefined || files.length === 0) return undefined
+  const stat = io.stat
+  const times = await Promise.all(files.slice(0, CODEX_STATS).map(file => stat(`${path}/${file}`).catch(() => undefined)))
+  const known = times.filter((at): at is number => typeof at === 'number')
+  return known.length === 0 ? undefined : Math.max(...known)
+}
+/** Branch pairs put through merge-tree per refresh, beyond those already known. */
+const MOST_PAIR_MERGES = 12
+/** On a refresh the fingerprint set off, only pairs touching a branch that moved, and at most this many; the heartbeat does the rest. */
+const MOST_PAIR_MERGES_QUICK = 2
+
+export type BranchRead = {
+  name: string
+  /** The ref read: `refs/heads/x`, or `refs/remotes/origin/x` for a branch only on the remote. */
+  ref: string
+  sha: string
+  at: number
+  subject?: string
+  ahead: number
+  behind: number
+  mergeBaseAt?: number
+  isRemoteOnly?: boolean
+  /** Files changed since it left the trunk; undefined where not read. */
+  files?: string[]
+  merge: 'clean' | 'conflict' | 'unchecked'
+  conflicts?: string[]
+  /** Index into the specs, and how it was found. */
+  lane?: number
+  laneBy?: 'name' | 'files'
+  /** Its tip is on its lane's UAT branch. */
+  isOnUat?: boolean
+  /** A ready tag stands on its tip. */
+  isReady?: boolean
+}
+
+export type TreeRead = {
+  path: string
+  branch?: string
+  sha?: string
+  /** Uncommitted files; undefined where not read yet. */
+  files?: string[]
+  /** T80: a Codex tree's newest file write; undefined where not read or not Codex's. */
+  writtenAt?: number
+  isHere: boolean
+  isTrunk: boolean
+}
+
+export type LaneRead = {
+  uat?: { name: string; ref: string; sha: string; at: number; subject?: string; aheadOfLive: number; checks: 'passed' | 'unknown' }
+  live?: { tag: string; version: string; sha: string; at: number }
+}
+
+export type Stack = { top: string; base: string; isSame?: boolean }
+type BranchTip = { name: string; sha: string; at: number; lane?: number }
+export type MergedTip = BranchTip & { wasOpen: boolean }
+
+export type GitRead = {
+  ok: true
+  fingerprint: string
+  root: string
+  /** The common git folder, the same from every worktree. */
+  common: string
+  name: string
+  /** The trunk's short name, `main`. */
+  trunk: string
+  /** The ref everything is measured against: the remote's trunk where there is one. */
+  trunkRef: string
+  trunkSha: string
+  here: { path: string; status: Status }
+  refs: RefRow[]
+  specs: TrackSpec[]
+  /** The track file supplied usable lanes, so first-run set-up is unnecessary. */
+  hasTrackFile: boolean
+  /** Globs of the files the project builds: the track file's `generated` and `.gitattributes`' `linguist-generated`. */
+  generated: string[]
+  /** The project's review page from the track file, where it names one. */
+  review?: string
+  /** Every branch besides the trunk that is in flight or holds uncommitted work. */
+  branches: BranchRead[]
+  /** Branches merged into the trunk, counted. */
+  mergedCount: number
+  /** T180: local branches that hold nothing new: every commit on the trunk, or only merges of it. Not checked out anywhere. */
+  spent?: string[]
+  branchCount?: number
+  unreleased?: MergedTip[]
+  worktrees: TreeRead[]
+  stacks: Stack[]
+  clashes: Clash[]
+  lanes: LaneRead[]
+  localBehindRemote: number
+  /** Commits the local trunk has that the remote trunk lacks (never pushed). */
+  localAheadOfRemote?: number
+  /** The config names a remote. */
+  hasRemote: boolean
+  fetchedAt?: number
+  unknowns: string[]
+  /** A cold read with optional data missing is retried even if no ref moves. */
+  readProblem?: string
+  /** Git processes this read ran, for the budget. */
+  processes: number
+}
+
+export type ReadFailed = { ok: false; why: string; fingerprint: string; processes: number; noBranch?: true; empty?: true; outside?: true; gone?: true }
+
+/** What is kept between refreshes, keyed by commit ids. One per repository folder. */
+export type Cache = {
+  place?: { cwd: string; root: string; common: string }
+  files: Map<string, string[]>
+  merges: Map<string, string[]>
+  dirt: Map<string, { at: number; files?: string[]; sha?: string; writtenAt?: number }>
+  counts: Map<string, number>
+  ancestors: Map<string, boolean>
+  independent: Map<string, string[]>
+  forkDates: Map<string, number>
+  openTips: Map<string, BranchTip>
+  releaseRefs: Map<string, Set<string>>
+  ticketHistory?: TicketHistoryCache
+  /** The open branches' commits at the last read, to tell which moved. */
+  shas?: Set<string>
+  aheadBehind?: { key: string; map: Map<string, { ahead: number; behind: number }> }
+  /** T348: the local trunk's committed track file, by its commit; no `found` means the trunk has none. */
+  trunkTracks?: { sha: string; found?: { raw: string; file: string } }
+  last?: { fingerprint: string; at: number; read: GitRead | ReadFailed }
+}
+
+export const newCache = (): Cache => ({ files: new Map(), merges: new Map(), dirt: new Map(), counts: new Map(), ancestors: new Map(), independent: new Map(), forkDates: new Map(), openTips: new Map(), releaseRefs: new Map() })
+
+const slash = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '')
+const samePath = (a: string, b: string): boolean => slash(a).toLowerCase() === slash(b).toLowerCase()
+
+/** #10: whether `path` is one of `roots` or lies under one, so the mod never writes into a repository it watches. */
+export function isInsideAny(path: string, roots: readonly (string | undefined)[]): boolean {
+  const at = slash(path).toLowerCase()
+  return roots.some(root => {
+    const top = root === undefined ? '' : slash(root).toLowerCase()
+    return top !== '' && (at === top || at.startsWith(`${top}/`))
+  })
+}
+
+/** The closest enclosing checkout, including a worktree nested under the main checkout. */
+export function treeContaining(trees: readonly TreeRead[], path: string): TreeRead | undefined {
+  return trees.filter(tree => isInsideAny(path, [tree.path])).sort((a, b) => b.path.length - a.path.length)[0]
+}
+
+async function ancestor(io: Pick<Io, 'git'>, cwd: string, cache: Cache, tip: string, base: string) {
+  if (tip === base) return true
+  const key = `${tip}<${base}`
+  if (!cache.ancestors.has(key)) {
+    const found = await asks(io, ['merge-base', '--is-ancestor', tip, base], cwd)
+    if (found !== undefined) cache.ancestors.set(key, found)
+  }
+  return cache.ancestors.get(key)
+}
+
+/** Reuse the exact commit pairs already checked for stacks and unreleased work. */
+export async function ancestorsOf(io: Pick<Io, 'git'>, cwd: string, cache: Cache, tips: readonly string[], base: string): Promise<ReadonlyMap<string, boolean | undefined>> {
+  return new Map(await inParallel([...new Set(tips)], WIDTH, async tip => [tip, await ancestor(io, cwd, cache, tip, base)] as const))
+}
+
+async function forkDates(io: Io, cwd: string, cache: Cache, trunk: RefRow, branches: BranchRead[], refs: RefRow[]) {
+  const dates = new Map(refs.filter(ref => ref.kind !== 'tag' && ref.at > 0).map(ref => [ref.sha, ref.at]))
+  const missing = new Map<string, string>()
+  const open = branches.filter(b => b.ahead > 0)
+  await inParallel(open, WIDTH, async branch => {
+    const key = `${trunk.sha}:${branch.sha}`
+    if (branch.behind === 0) {
+      if (trunk.at > 0) branch.mergeBaseAt = trunk.at
+      return
+    }
+    if (!cache.forkDates.has(key)) {
+      const base = await said(io, ['merge-base', trunk.sha, branch.sha], cwd)
+      if (/^[0-9a-f]{40,64}$/u.test(base)) missing.set(key, base)
+    }
+  })
+  const hashes = [...new Set(missing.values())].filter(base => !dates.has(base)).sort()
+  // Batch the second read inside the Windows command-line limit.
+  for (let i = 0; i < hashes.length; i += MOST_BRANCHES) {
+    const found = await said(io, ['show', '-s', '--format=%H%x09%ct', ...hashes.slice(i, i + MOST_BRANCHES)], cwd)
+    for (const line of linesOf(found)) {
+      const [sha, seconds] = line.split('\t'), at = Number(seconds) * 1000
+      if (at > 0) dates.set(sha, at)
+    }
+  }
+  for (const [key, base] of missing) {
+    const at = dates.get(base)
+    if (at !== undefined) cache.forkDates.set(key, at)
+  }
+  for (const branch of open) {
+    const key = `${trunk.sha}:${branch.sha}`
+    const at = cache.forkDates.get(key)
+    if (at !== undefined) branch.mergeBaseAt = at
+  }
+}
+
+type DeletedTipGit = (argv: readonly string[], cwd: string, forgetTip: () => void) => Promise<GitRun>
+
+/** Retained refs are proven by ahead/behind, deleted refs by their last observed tip.
+ * A release must contain the tip. A newer tag date alone says nothing about it. */
+async function unreleasedTips(io: Io, cwd: string, cache: Cache, trunk: string, branches: BranchRead[],
+  candidates: { row: RefRow; name: string }[], abOf: (ref: string) => { ahead: number } | undefined,
+  specs: TrackSpec[], lanes: LaneRead[], deletedTipGit: DeletedTipGit): Promise<MergedTip[]> {
+  const names = new Set(candidates.map(one => one.name))
+  const open = new Set(branches.filter(b => b.ahead > 0).map(b => b.name))
+  for (const b of branches) if (open.has(b.name)) cache.openTips.set(b.name, b)
+  const retained = candidates.flatMap(({row, name}) => {
+    if (abOf(row.ref)?.ahead !== 0) return []
+    const previous = cache.openTips.get(name)
+    const index = laneByName(specs, name)
+    return [{ name, sha: row.sha, at: row.at, lane: previous?.lane ?? (index < 0 ? undefined : index), ref: row.ref, wasOpen: previous?.sha === row.sha }]
+  })
+  const tagForLane = (lane: number | undefined) => lane === undefined ? undefined : lanes[lane]?.live
+  const byTag = Map.groupBy(retained, branch => tagForLane(branch.lane)?.sha)
+  const unshipped = await inParallel([...byTag], WIDTH, async ([tag, tips]) => {
+    if (!tag) return tips
+    const key = `${tag}:${hashOf(tips.map(b => b.ref + ':' + b.sha).join('\n'))}`
+    if (!cache.releaseRefs.has(key)) {
+      const ran = await tryGit(io, ['for-each-ref', `--no-merged=${tag}`, '--format=%(refname)', 'refs/heads', 'refs/remotes'], cwd)
+      if (ran?.exitCode === 0) cache.releaseRefs.set(key, new Set(linesOf(ran.stdout)))
+    }
+    const refs = cache.releaseRefs.get(key)
+    return refs === undefined ? [] : tips.filter(b => refs.has(b.ref))
+  })
+  const deleted = await inParallel([...cache.openTips.values()].filter(b => !names.has(b.name)), WIDTH, async b => {
+    const forgetTip = () => cache.openTips.delete(b.name)
+    const savedTip: Pick<Io, 'git'> = { git: (argv, cwd) => deletedTipGit(argv, cwd, forgetTip) }
+    const tag = tagForLane(b.lane)
+    const released = tag ? await ancestor(savedTip, cwd, cache, b.sha, tag.sha) : false
+    if (released === true) {
+      forgetTip()
+      return undefined
+    }
+    if (released !== false || await ancestor(savedTip, cwd, cache, b.sha, trunk) !== true) return undefined
+    return { name: b.name, sha: b.sha, at: b.at, lane: b.lane, wasOpen: true }
+  })
+  return [
+    ...unshipped.flat().map(({name, sha, at, lane, wasOpen}) => ({name, sha, at, lane, wasOpen})),
+    ...deleted.filter(one => one !== undefined),
+  ]
+}
+
+const missingTrackFile = (ran: GitRun): boolean => ran.exitCode === 128 && ran.stderr.startsWith("fatal: path '")
+const isTrackShow = (argv: readonly string[]): boolean => argv[0] === 'show' && argv.length === 2 && TRACK_FILES.some(file => argv[1]!.endsWith(`:${file}`))
+
+/** Count subprocesses and remember failures even when an optional reader has no value to return. */
+function counted(io: Io, here: string) {
+  let n = 0
+  const errors: { first?: string; count?: string } = {}
+  const git = async (argv: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, forgetTip?: () => void) => {
+    n++
+    const ran = await tryGit(io, argv, cwd, env)
+    // A sibling checkout can disappear between reads. Its status is optional.
+    if (ran.exitCode === 0 || cwd !== here) return ran
+    // T348: an unreadable trunk track file falls back to the checkout's, as before, and is no read problem.
+    if (isTrackShow(argv)) return ran
+    // A removed ref's remembered tip can be pruned. A missing comparison base still fails the read.
+    if (forgetTip !== undefined && ran.exitCode === 128 && linesOf(ran.stderr).includes(`fatal: Not a valid commit name ${argv[2]}`)) {
+      forgetTip()
+      return ran
+    }
+    // Exit 1 means a conflict or no common ancestor/ancestry, both valid answers.
+    if (ran.exitCode === 1 && (argv[0] === 'merge-tree' || argv[0] === 'merge-base' && argv[1] !== '--independent')) return ran
+    const spread = argv[0] === 'for-each-ref' && argv[1]?.includes('%(ahead-behind:')
+    if (spread && ran.exitCode === 128 && ran.stderr.includes('ahead-behind:')) return ran // Unsupported format atom on older Git.
+    const why = gitFailure(ran)
+    errors.first ??= why
+    if (spread || argv[0] === 'rev-list') errors.count ??= why
+    return ran
+  }
+  const deletedTipGit: DeletedTipGit = (argv, cwd, forgetTip) => git(argv, cwd, { LC_ALL: 'C' }, forgetTip)
+  return { io: { ...io, git }, count: () => n, errors, deletedTipGit }
+}
+
+/**
+ * merge-tree with its objects sent to the scratch folder, the repository's own
+ * objects read as an alternate: a test merge writes nothing into the
+ * repository. With no scratch folder it does not run, and the merge stays unchecked.
+ */
+async function mergeTree(io: Io, cwd: string, objects: string | undefined, common: string, a: string, b: string): Promise<string[] | undefined> {
+  if (objects === undefined) return undefined
+  const ran = await tryGit(io, ['merge-tree', '--write-tree', '--name-only', '--no-messages', a, b], cwd, { GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${common}/objects`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' })
+  const files = parseMergeTree(ran.exitCode, ran.stdout)
+  // #23: exit 1 is a conflict even where git lists no file (a folder rename), never a clean merge.
+  return ran.exitCode === 1 && files?.length === 0 ? [readWords.unlistedConflict] : files
+}
+
+export type Fingerprint = { key: string; refs?: string; status?: string; why?: string; outside?: true; gone?: true }
+
+async function folderGone(io: Io, cwd: string): Promise<boolean> {
+  const path = cwd.replace(/\\/g, '/').replace(/\/+$/, '')
+  const cut = path.lastIndexOf('/')
+  const name = path.slice(cut + 1)
+  if (cut < 0 || name === '') return false
+  const parent = path.slice(0, cut) || '/'
+  // shortcut: only the parent is checked; a removed parent reads as an ordinary failure, upgrade if that turns up.
+  const names = await io.list?.(/^[a-z]:$/i.test(parent) ? `${parent}/` : parent)
+  return names !== undefined && !names.some(n => n.toLowerCase() === name.toLowerCase())
+}
+
+/** The fingerprint: every ref with its commit, and this folder's status. Two processes. */
+export async function fingerprintOf(io: Io, cwd: string): Promise<Fingerprint> {
+  // Git has no distinct exit code for a folder outside a repository.
+  const env = { LC_ALL: 'C' }
+  const [refs, status] = await Promise.all([
+    tryGit(io, ['for-each-ref', `--format=${REF_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'], cwd, env),
+    tryGit(io, ['status', '--porcelain=v2', '--branch'], cwd, env),
+  ])
+  if (status.exitCode !== 0 || refs.exitCode !== 0) {
+    const why = gitFailure(status.exitCode !== 0 ? status : refs)
+    const outside = /^not a git repository\b/i.test(why)
+    // A successful command could still run in this folder; only check for removal if both failed.
+    if (!outside && status.exitCode !== 0 && refs.exitCode !== 0 && await folderGone(io, cwd)) {
+      return { key: `failed:${readWords.gone}`, why: readWords.gone, gone: true }
+    }
+    return { key: `failed:${why}`, why, ...(outside ? { outside: true } : {}) }
+  }
+  const refsText = refs.stdout
+  return { key: hashOf(`${refsText}\n${status.stdout}`), refs: refsText, status: status.stdout }
+}
+
+/** The trunk: the remote's own default, else main or master, remote before local. */
+export function trunkOf(refs: readonly RefRow[]): { name: string; ref: string; sha: string } | undefined {
+  const by = new Map(refs.map(row => [row.ref, row]))
+  const head = by.get('refs/remotes/origin/HEAD')?.symref
+  const order = [...(head === undefined ? [] : [head]), 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
+  for (const ref of order) {
+    const row = by.get(ref)
+    if (row !== undefined) return { name: row.name.replace(/^origin\//, ''), ref: row.kind === 'remote' ? `refs/remotes/${row.name}` : row.ref, sha: row.sha }
+  }
+  const first = refs.find(row => row.kind === 'head')
+  return first === undefined ? undefined : { name: first.name, ref: first.ref, sha: first.sha }
+}
+
+/** Compares version-like tag names the way `--sort=-v:refname` does, near enough: numbers as numbers. */
+export function versionOrder(a: string, b: string): number {
+  const pa = a.split(/(\d+)/)
+  const pb = b.split(/(\d+)/)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const x = pa[i] ?? ''
+    const y = pb[i] ?? ''
+    if (x === y) continue
+    const nx = Number(x)
+    const ny = Number(y)
+    if (i % 2 === 1 && Number.isFinite(nx) && Number.isFinite(ny)) return nx - ny
+    return x < y ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * Reads the repository the session is in. With `previous` given and the
+ * fingerprint unchanged, nothing past the fingerprint runs and the previous
+ * read is returned (2 processes).
+ */
+export async function readGit(host: Io, cwd: string, now: number, cache: Cache, options: {
+  force?: boolean; readyTag?: string; first?: readonly string[]; onRepo?: (common: string) => void
+} = {}): Promise<GitRead | ReadFailed> {
+  const { io, count, errors, deletedTipGit } = counted(host, cwd)
+  const before = cache.last
+  // T80: a worktree on an open ticket's branch, or Codex's, is watched, so its first edits show within a beat;
+  // each is asked at most once per WATCH_MS (a status there costs 0.4-0.9 s), and its kept files feed the fingerprint.
+  const isWatched = (tree: { path: string; branch?: string }) => isCodexTree(tree.path) || tree.branch !== undefined && options.first?.includes(tree.branch) === true
+  const watchedAll = before?.read.ok ? before.read.worktrees.filter(tree => !tree.isHere && isWatched(tree)).slice(0, MOST_WATCHED) : []
+  const watched = watchedAll.filter(tree => now - (cache.dirt.get(tree.path)?.at ?? -Infinity) >= WATCH_MS)
+  const readStatus = async (tree: { path: string; branch?: string; sha?: string }) => {
+    const ran = await tryGit(io, ['status', '--porcelain', '-z', '--untracked-files=all'], tree.path)
+    if (ran.exitCode !== 0) {
+      // #20: files stay unknown. Remember the attempt for the watched tree's retry timer.
+      if (isWatched(tree)) cache.dirt.set(tree.path, { at: now })
+      else cache.dirt.delete(tree.path)
+      return
+    }
+    const files = parseDirty(ran.stdout), writtenAt = await newestWrite(io, tree.path, files)
+    cache.dirt.set(tree.path, { at: now, files, ...(tree.sha === undefined ? {} : { sha: tree.sha }), ...(writtenAt === undefined ? {} : { writtenAt }) })
+  }
+  const [bare] = await Promise.all([fingerprintOf(io, cwd), Promise.all(watched.map(readStatus))])
+  const print = watchedAll.length === 0 ? bare : { ...bare, key: hashOf([bare.key, ...watchedAll.map(tree => {
+    const kept = cache.dirt.get(tree.path)
+    return kept?.files === undefined ? '?' : [...kept.files, String(kept.writtenAt ?? '')].join('\0')
+  })].join('\n--\n')) }
+  if (print.why !== undefined || print.status === undefined) {
+    return { ok: false, why: print.why ?? readWords.gitExit(-1), fingerprint: print.key, processes: count(),
+      ...(print.outside ? { outside: true } : {}), ...(print.gone ? { gone: true } : {}) }
+  }
+  if (!options.force && before?.read.ok && !before.read.readProblem && before.fingerprint === print.key) {
+    options.onRepo?.(before.read.common)
+    return { ...before.read, processes: count() }
+  }
+
+  const unknowns: string[] = []
+  const status = parseStatus(print.status)
+  const refs = parseRefs(print.refs ?? '')
+
+  // The top folder and the common git folder, asked once per folder.
+  if (cache.place === undefined || cache.place.cwd !== cwd) {
+    const ran = await tryGit(io, ['rev-parse', '--show-toplevel', '--path-format=absolute', '--git-common-dir'], cwd)
+    const [root, common] = linesOf(ran.stdout).map(slash)
+    if (ran.exitCode !== 0 || !root || !common || !/^(?:[a-z]:)?\//i.test(common)) {
+      const why = ran.exitCode !== 0 ? gitFailure(ran) : readWords.noPlace
+      return { ok: false, why, fingerprint: `failed:${why}`, processes: count() }
+    }
+    cache.place = { cwd, root, common }
+  }
+  const { root, common } = cache.place
+  options.onRepo?.(common)
+
+  // T111: a new repository with no commit yet reads as an empty yard on the branch it will start, so set-up and tickets work before the first commit.
+  const noCommit = refs.length === 0 && /^# branch\.oid \(initial\)\r?$/m.test(print.status)
+  const unborn = noCommit && !status.isDetached
+  const trunk = trunkOf(refs) ?? (unborn ? { name: status.branch, ref: `refs/heads/${status.branch}`, sha: '' } : undefined)
+  if (trunk === undefined) {
+    return { ok: false, noBranch: true, ...(noCommit ? { empty: true as const } : {}),
+      why: readWords.noBranch, fingerprint: print.key, processes: count() }
+  }
+
+  // The track file, the remote's name, when it was fetched, and every worktree: none of them waits on another.
+  const trunkRead = (async (): Promise<{ raw: string; file: string } | undefined> => {
+    // T348: off the trunk, the lane rules come from the local trunk's committed track file, so every chat stages tickets alike.
+    if (!unborn && (status.isDetached || status.branch !== trunk.name)) {
+      const sha = refs.find(row => row.ref === `refs/heads/${trunk.name}`)?.sha ?? trunk.sha
+      if (cache.trunkTracks?.sha !== sha) {
+        let found: { raw: string; file: string } | undefined, failed = false
+        for (const file of TRACK_FILES) {
+          const ran = await tryGit(io, ['show', `${sha}:${file}`], cwd, { LC_ALL: 'C' })
+          if (ran.exitCode === 0) { found = { raw: ran.stdout, file }; break }
+          if (!missingTrackFile(ran)) { failed = true; break }
+        }
+        // shortcut: a failed show is not cached and is asked again next read; cache it by sha if that costs.
+        if (!failed) cache.trunkTracks = { sha, ...(found === undefined ? {} : { found }) }
+      }
+      if (cache.trunkTracks?.sha === sha && cache.trunkTracks.found !== undefined) return cache.trunkTracks.found
+    }
+    return undefined
+  })()
+  // The checkout's own file still gives the review page and the generated marks, as on main.
+  const ownRead = (async () => {
+    for (const file of TRACK_FILES) {
+      const raw = await io.readFile(`${root}/${file}`)
+      if (raw !== undefined) return { raw, file }
+    }
+    return undefined
+  })()
+  const abKey = hashOf(`${trunk.ref}\n${print.refs}`)
+  const abRead = unborn ? Promise.resolve(new Map<string, { ahead: number; behind: number }>()) : cache.aheadBehind?.key === abKey
+    ? Promise.resolve(cache.aheadBehind.map)
+    : tryGit(io, ['for-each-ref', `--format=%(refname)%09%(ahead-behind:${trunk.ref})`, 'refs/heads', 'refs/remotes'], cwd).then(ran => (ran?.exitCode === 0 ? parseAheadBehind(ran.stdout) : undefined))
+  const [trunkTrack, ownTrack, attributes, config, fetched, trees, aheadBehind] = await Promise.all([
+    trunkRead,
+    ownRead,
+    io.readFile(`${root}/.gitattributes`),
+    io.readFile(`${common}/config`),
+    io.stat === undefined ? Promise.resolve(undefined) : io.stat(`${common}/FETCH_HEAD`).catch(() => undefined),
+    tryGit(io, ['worktree', 'list', '--porcelain'], cwd),
+    abRead,
+  ])
+  if (trees.exitCode !== 0) {
+    const why = gitFailure(trees)
+    return { ok: false, why, fingerprint: `failed:${why}`, processes: count() }
+  }
+  if (errors.count !== undefined) {
+    const why = errors.count
+    return { ok: false, why, fingerprint: `failed:${why}`, processes: count() }
+  }
+  const name = repoName(config === undefined ? undefined : originUrl(config), root)
+  const parsedTracks = ownTrack === undefined ? undefined : parseTrackFile(ownTrack.raw)
+  const laneTracks = trunkTrack === undefined ? parsedTracks : parseTrackFile(trunkTrack.raw)
+  for (const problem of new Set([laneTracks?.problem, parsedTracks?.problem])) if (problem !== undefined) unknowns.push(problem)
+  const hasTrackFile = laneTracks !== undefined && laneTracks.specs.length > 0
+  const specs = hasTrackFile ? laneTracks.specs : defaultSpecs(name)
+  // #36: .gitattributes first, so the track file's own word comes last and wins; order matters, so duplicates stay.
+  const generated = [...(attributes === undefined ? [] : generatedOfAttributes(attributes)), ...(parsedTracks?.generated ?? [])]
+
+  // Ahead and behind of every branch in one call; where git is too old for it, one count per branch.
+  let spread = aheadBehind
+  if (spread !== undefined) cache.aheadBehind = { key: abKey, map: spread }
+  const heads = refs.filter(row => row.kind === 'head')
+  const remotes = refs.filter(row => row.kind === 'remote' && !row.name.endsWith('/HEAD') && row.symref === undefined)
+  const short = (row: RefRow): string => row.name.replace(/^[^/]+\//, '')
+  const seenShort = new Set(heads.map(row => row.name))
+  const remoteOnly = [...remotes]
+    .sort((a, b) => Number(!a.name.startsWith('origin/')) - Number(!b.name.startsWith('origin/')) || a.name.localeCompare(b.name))
+    .filter(row => {
+      const name = short(row)
+      if (seenShort.has(name)) return false
+      seenShort.add(name)
+      return true
+    })
+  // A lane's UAT branch, as the track file names it (`uat.branch`), is that lane's UAT station: no train, and no stray.
+  const stations = new Set([trunk.name, ...specs.flatMap(spec => (spec.uatBranch === undefined ? [] : [spec.uatBranch]))])
+  const branchRefs: { row: RefRow; name: string; isRemoteOnly: boolean }[] = [
+    ...heads.filter(row => !stations.has(row.name)).map(row => ({ row, name: row.name, isRemoteOnly: false })),
+    ...remoteOnly.filter(row => !stations.has(short(row))).map(row => ({ row, name: short(row), isRemoteOnly: true })),
+  ]
+  if (spread === undefined) {
+    unknowns.push(readWords.oldGit)
+    const map = new Map<string, { ahead: number; behind: number }>()
+    const asked = [...branchRefs, ...heads.filter(row => row.name === trunk.name).map(row => ({ row, name: row.name, isRemoteOnly: false }))]
+    await inParallel(asked.slice(0, MOST_BRANCHES * 2), WIDTH, async one => {
+      const lr = parseLeftRight(await said(io, ['rev-list', '--left-right', '--count', `${trunk.sha}...${one.row.sha}`], cwd))
+      if (lr !== undefined) map.set(one.row.ref, { ahead: lr.right, behind: lr.left })
+    })
+    spread = map
+  }
+  const abOf = (ref: string) => spread?.get(ref)
+  const branchNames = new Map([...heads, ...remotes].map(row =>
+    [row.ref, row.kind === 'head' ? row.name : row.name.replace(/^[^/]+\//, '')]))
+  const atTip = Map.groupBy([...heads, ...remotes], row => row.sha)
+  const agents = branchRefs.filter(one => isAgentBranch(one.name))
+  const duplicates = await inParallel(agents, WIDTH, async ({row, name}) => {
+    if (abOf(row.ref)?.ahead === 0 || atTip.get(row.sha)?.some(other => branchNames.get(other.ref) !== name)) return name
+    // A branch may have advanced since the worktree was cut. A tracking ref
+    // for this same branch does not supply a separate base.
+    const contains = await tryGit(io, ['for-each-ref', `--contains=${row.sha}`, '--format=%(refname)', 'refs/heads', 'refs/remotes'], cwd)
+    if (contains.exitCode === 0 && linesOf(contains.stdout).some(ref => branchNames.has(ref) && branchNames.get(ref) !== name)) return name
+  })
+  const emptyAgents = new Set(duplicates.filter(name => name !== undefined))
+  const candidates = branchRefs.filter(one => !emptyAgents.has(one.name))
+  const localTrunk = heads.find(row => row.name === trunk.name)
+  const localBehindRemote = localTrunk !== undefined && trunk.ref !== localTrunk.ref ? abOf(localTrunk.ref)?.behind ?? 0 : 0
+  const localAheadOfRemote = localTrunk !== undefined && trunk.ref !== localTrunk.ref ? abOf(localTrunk.ref)?.ahead ?? 0 : 0
+
+  // Worktrees: this folder's own status is the fingerprint's; the others' are read without taking their locks.
+  const seen = parseWorktrees(trees.stdout)
+  // #20: every worktree takes its turn; the budget is on how many are asked per read, stalest first.
+  const others = seen.filter(tree => !samePath(tree.path, root))
+  const isFirst = cache.dirt.size === 0
+  const stalest = [...others].sort((a, b) => Number(isWatched(b)) - Number(isWatched(a)) || (cache.dirt.get(a.path)?.at ?? -1) - (cache.dirt.get(b.path)?.at ?? -1))
+  // A forced read (the slow heartbeat) asks the stalest; an unforced one, set off by the fingerprint, only
+  // those never read or whose HEAD moved: a commit there is what changes their files.
+  const toAsk = stalest.filter(tree => {
+    const kept = cache.dirt.get(tree.path)
+    if (kept && kept.files === undefined) return !isWatched(tree) || now - kept.at >= WATCH_MS
+    if (kept === undefined || kept.sha !== tree.sha) return true
+    return options.force === true && now - kept.at >= STALE_MS
+  }).slice(0, isFirst ? MOST_WORKTREES : MOST_STATUS)
+  await inParallel(toAsk, WIDTH, readStatus)
+  for (const path of [...cache.dirt.keys()]) if (!others.some(tree => tree.path === path)) cache.dirt.delete(path)
+  const worktrees: TreeRead[] = seen.map(tree => {
+    const isHere = samePath(tree.path, root)
+    // #20: edits read at another HEAD are unknown until read again.
+    const kept = cache.dirt.get(tree.path)
+    const files = isHere ? status.files : kept?.sha === tree.sha ? kept?.files : undefined
+    const writtenAt = isHere ? undefined : cache.dirt.get(tree.path)?.writtenAt
+    return {
+      path: tree.path,
+      ...(tree.branch === undefined ? {} : { branch: tree.branch }),
+      ...(tree.sha === undefined ? {} : { sha: tree.sha }),
+      ...(files === undefined ? {} : { files }),
+      ...(writtenAt === undefined ? {} : { writtenAt }),
+      isHere,
+      isTrunk: tree.branch === trunk.name,
+    }
+  })
+  const unread = worktrees.filter(tree => tree.files === undefined).length
+  if (unread > 0) unknowns.push(worktreesNotRead(unread))
+  const detachedEdits = worktrees.filter(tree => tree.branch === undefined && !tree.isHere && (tree.files?.length ?? 0) > 0).length
+  if (detachedEdits > 0) unknowns.push(readWords.detachedEdits(detachedEdits))
+  const dirtyOn = new Map<string, number>()
+  for (const tree of worktrees) if (tree.branch !== undefined && (tree.files?.length ?? 0) > 0) dirtyOn.set(tree.branch, tree.files?.length ?? 0)
+
+  // The branches that are work: open ones (commits the trunk lacks), and any with uncommitted files on them.
+  const work = candidates.filter(one => (abOf(one.row.ref)?.ahead ?? 1) > 0 || dirtyOn.has(one.name))
+  const mergedCount = candidates.filter(one => !one.isRemoteOnly && (abOf(one.row.ref)?.ahead ?? 1) === 0).length
+  // The trunk's own checkout with uncommitted files is work too (F3).
+  // An unborn trunk has no commit to stand a train on.
+  const trunkDirty = !unborn && worktrees.some(tree => tree.isTrunk && (tree.files?.length ?? 0) > 0)
+  const ranked = [...work].sort((a, b) => Number(b.name === status.branch) - Number(a.name === status.branch) || Number(dirtyOn.has(b.name)) - Number(dirtyOn.has(a.name)) || b.row.at - a.row.at)
+  const measured = ranked.slice(0, MOST_BRANCHES)
+  if (ranked.length > measured.length) unknowns.push(readWords.olderNotTested(ranked.length - measured.length, trunk.name))
+
+  // The scratch object folder, asked only when some merge is still to be tested.
+  const needsMerge = measured.some(one => (abOf(one.row.ref)?.ahead ?? 1) > 0 && !cache.merges.has(`${trunk.sha}:${one.row.sha}`))
+  // #8: a test merge that reached a merge driver would run that program in the checkout: one in the repository's own config leaves merges untested; global and system ones are kept out by mergeTree's environment.
+  const driven = setsMergeDriver(config)
+  const ours = [root, common, ...seen.map(tree => tree.path)]
+  const scratch = driven || io.scratch === undefined ? undefined : await io.scratch(ours)
+  // #10: a temporary folder inside this checkout or one of its worktrees would take merge-tree's objects into the repository.
+  const objects = scratch !== undefined && isInsideAny(scratch, ours) ? undefined : scratch
+  if (objects === undefined && needsMerge) unknowns.push(driven ? readWords.mergeDriver : scratch !== undefined ? readWords.scratchInside : readWords.noScratch)
+
+  // Files and the merge question against the trunk, per branch, kept by both commits.
+  await inParallel(measured, WIDTH, async one => {
+    if ((abOf(one.row.ref)?.ahead ?? 1) === 0) return
+    const key = `${trunk.sha}:${one.row.sha}`
+    if (!cache.files.has(key)) {
+      const ran = await tryGit(io, ['diff', '--name-only', `${trunk.sha}...${one.row.sha}`], cwd)
+      if (ran?.exitCode === 0) cache.files.set(key, linesOf(ran.stdout))
+    }
+    if (!cache.merges.has(key)) {
+      const conflicts = await mergeTree(io, cwd, objects, common, trunk.sha, one.row.sha)
+      if (conflicts !== undefined) cache.merges.set(key, conflicts)
+    }
+  })
+
+  // T180: nothing new = no commit ahead, or no file differs from where it left the trunk.
+  const checkedOut = new Set(seen.flatMap(tree => tree.branch === undefined ? [] : [tree.branch]))
+  const spent = branchRefs.filter(one => !one.isRemoteOnly && !checkedOut.has(one.name) &&
+    ((abOf(one.row.ref)?.ahead ?? 1) === 0 || cache.files.get(`${trunk.sha}:${one.row.sha}`)?.length === 0)).map(one => one.name).sort()
+
+  // Ready tags on branch tips, from the refs already read.
+  const readyTemplate = options.readyTag ?? 'dry-run-passed/{branch}'
+  const readyPrefix = readyTemplate.endsWith('{branch}') ? readyTemplate.slice(0, -'{branch}'.length) : undefined
+  const readyAt = new Map<string, string>()
+  if (readyPrefix !== undefined) for (const row of refs) if (row.kind === 'tag' && row.name.startsWith(readyPrefix)) readyAt.set(row.name.slice(readyPrefix.length), row.sha)
+
+  // Each lane's UAT branch and newest release tag.
+  const lanes: LaneRead[] = []
+  await inParallel(specs, WIDTH, async spec => {
+    const lane: LaneRead = {}
+    if (spec.tagPrefix !== undefined) {
+      const tags = refs.filter(row => row.kind === 'tag' && row.name.startsWith(spec.tagPrefix as string)).sort((a, b) => versionOrder(b.name, a.name))
+      const newest = tags[0]
+      if (newest !== undefined) lane.live = { tag: newest.name, version: newest.name.slice((spec.tagPrefix as string).length) || newest.name, sha: newest.sha, at: newest.at }
+    }
+    if (spec.uatBranch !== undefined) {
+      const row = refs.find(one => one.ref === `refs/heads/${spec.uatBranch}`) ?? refs.find(one => one.kind === 'remote' && one.name.replace(/^[^/]+\//, '') === spec.uatBranch)
+      if (row !== undefined) {
+        const base = lane.live?.sha ?? trunk.sha
+        const scope = spec.paths.length === 0 ? [] : ['--', ...spec.paths.map(glob => `:(top,glob)${glob}`)]
+        const key = `${base}..${row.sha}:${spec.paths.join(',')}`
+        let ahead = cache.counts.get(key)
+        if (ahead === undefined) {
+          const n = Number.parseInt(await said(io, ['rev-list', '--count', `${base}..${row.sha}`, ...scope], cwd), 10)
+          if (Number.isFinite(n)) cache.counts.set(key, (ahead = Math.max(0, n)))
+        }
+        const passed = refs.find(one => one.kind === 'tag' && one.name === `uat-passed/${spec.id}`)
+        lane.uat = {
+          name: spec.uatBranch,
+          ref: row.ref,
+          sha: row.sha,
+          at: row.at,
+          ...(row.subject === undefined ? {} : { subject: row.subject }),
+          aheadOfLive: ahead ?? 0,
+          checks: passed !== undefined && passed.sha === row.sha ? 'passed' : 'unknown',
+        }
+      }
+    }
+    lanes[specs.indexOf(spec)] = lane
+  })
+
+  // Branches, each with its lane: by name first, else by the files it changed.
+  const lanePaths = specs.map(spec => spec.paths)
+  const branches: BranchRead[] = work.map(one => {
+    const counted = abOf(one.row.ref)
+    const ab = counted ?? { ahead: 0, behind: 0 }
+    const key = `${trunk.sha}:${one.row.sha}`
+    const files = cache.files.get(key)
+    const conflicts = cache.merges.get(key)
+    const byName = laneByName(specs, one.name)
+    const dirt = worktrees.find(tree => tree.branch === one.name)?.files ?? []
+    const pick = byName >= 0 ? undefined : pickLane(files !== undefined && files.length > 0 ? files : dirt, lanePaths)
+    const lane = byName >= 0 ? byName : pick?.kind === 'lane' ? pick.index : undefined
+    return {
+      name: one.name,
+      ref: one.row.ref,
+      sha: one.row.sha,
+      at: one.row.at,
+      ...(one.row.subject === undefined ? {} : { subject: one.row.subject }),
+      ahead: ab.ahead,
+      behind: ab.behind,
+      ...(one.isRemoteOnly ? { isRemoteOnly: true } : {}),
+      ...(files === undefined ? {} : { files }),
+      merge: counted?.ahead === 0 ? 'clean' : conflicts === undefined ? 'unchecked' : conflicts.length === 0 ? 'clean' : 'conflict',
+      ...(conflicts !== undefined && conflicts.length > 0 ? { conflicts: conflicts.slice(0, 3) } : {}),
+      ...(lane === undefined ? {} : { lane, laneBy: byName >= 0 ? 'name' as const : 'files' as const }),
+      ...(readyAt.get(one.name) === one.row.sha ? { isReady: true } : {}),
+    }
+  })
+  if (trunkDirty) {
+    const tree = worktrees.find(one => one.isTrunk && (one.files?.length ?? 0) > 0) as TreeRead
+    const row = localTrunk ?? refs.find(one => one.ref === trunk.ref) as RefRow
+    const pick = pickLane(tree.files ?? [], lanePaths)
+    branches.push({
+      name: trunk.name, ref: row.ref, sha: row.sha, at: row.at, ...(row.subject === undefined ? {} : { subject: row.subject }),
+      ahead: 0, behind: localBehindRemote, merge: 'clean',
+      ...(pick?.kind === 'lane' ? { lane: pick.index, laneBy: 'files' as const } : {}),
+    })
+  }
+
+  // Which branch tips are already on their lane's UAT branch.
+  await inParallel(branches, WIDTH, async branch => {
+    const uat = branch.lane === undefined ? undefined : lanes[branch.lane]?.uat
+    if (uat === undefined || branch.ahead === 0) return
+    if (await ancestor(io, cwd, cache, branch.sha, uat.sha) === true) branch.isOnUat = true
+  })
+  await forkDates(io, cwd, cache, refs.find(row => row.ref === trunk.ref)!, branches, refs)
+  // Unlike the SHA-keyed answers, observed open tips belong to the published history.
+  const openTips = new Map(cache.openTips)
+  // An agent observed doing its own work still joins the release queue on merge.
+  const queueCandidates = branchRefs.filter(({row, name}) => !emptyAgents.has(name) ||
+    abOf(row.ref)?.ahead === 0 && openTips.get(name)?.sha === row.sha)
+  for (const {row, name} of agents) if (emptyAgents.has(name) && (abOf(row.ref)?.ahead ?? 1) > 0) openTips.delete(name)
+  const unreleased = await unreleasedTips(io, cwd, { ...cache, openTips }, trunk.sha, branches, queueCandidates, abOf, specs, lanes, deletedTipGit)
+
+  // Stacks: a branch whose tip another open branch contains rides under it.
+  const stacks = await stacksOf(io, cwd, branches.filter(one => one.ahead > 0), cache)
+  const isFull = options.force === true || cache.shas === undefined
+  const moved = (sha: string): boolean => cache.shas?.has(sha) !== true
+  const clashes = await clashesOf(io, cwd, branches, worktrees, stacks, cache, objects, common, generated, isFull ? undefined : moved)
+  const why = errors.count ?? errors.first
+  if (why !== undefined) {
+    if (before?.read.ok || errors.count !== undefined) return { ok: false, why, fingerprint: `failed:${why}`, processes: count() }
+    unknowns.push(readWords.git(why))
+  }
+  cache.openTips = openTips
+  cache.shas = new Set(branches.map(one => one.sha))
+
+  const read: GitRead = {
+    ok: true,
+    fingerprint: print.key,
+    root,
+    common,
+    name,
+    trunk: trunk.name,
+    trunkRef: trunk.ref,
+    trunkSha: trunk.sha,
+    here: { path: root, status },
+    refs,
+    specs,
+    hasTrackFile,
+    generated,
+    ...(parsedTracks?.review === undefined ? {} : { review: parsedTracks.review }),
+    branches,
+    mergedCount,
+    spent,
+    branchCount: new Set([...candidates.map(one => one.name),
+      ...unreleased.filter(one => one.wasOpen).map(one => one.name)]).size,
+    unreleased,
+    worktrees,
+    stacks,
+    clashes,
+    lanes,
+    localBehindRemote,
+    ...(localAheadOfRemote > 0 ? { localAheadOfRemote } : {}),
+    hasRemote: config !== undefined && /^\s*\[remote "/m.test(config),
+    ...(fetched === undefined ? {} : { fetchedAt: Math.min(now, fetched) }),
+    unknowns,
+    ...(why === undefined ? {} : { readProblem: readWords.git(why) }),
+    processes: count(),
+  }
+  // Answers are kept by commit ids; a long-lived chat drops them all now and then rather than grow without end.
+  for (const kept of [cache.files, cache.merges, cache.counts, cache.ancestors, cache.forkDates, cache.releaseRefs]) if (kept.size > 4000) kept.clear()
+  cache.last = { fingerprint: print.key, at: now, read }
+  return read
+}
+
+/**
+ * Pairs where one open branch contains another. `merge-base --independent`
+ * names, in one call, the tips no other tip contains; each of the rest is
+ * asked which branches contain it. Two branches on one commit are the same.
+ */
+async function stacksOf(io: Io, cwd: string, open: readonly BranchRead[], cache: Cache): Promise<Stack[]> {
+  const stacks: Stack[] = []
+  const bySha = new Map<string, BranchRead[]>()
+  for (const one of open) bySha.set(one.sha, [...(bySha.get(one.sha) ?? []), one])
+  for (const same of bySha.values()) for (let i = 1; i < same.length; i += 1) stacks.push({ top: (same[i] as BranchRead).name, base: (same[0] as BranchRead).name, isSame: true })
+  const shas = [...bySha.keys()].sort()
+  if (shas.length < 2) return stacks
+  const key = shas.join(',')
+  let independent = cache.independent.get(key)
+  if (independent === undefined) {
+    const ran = await tryGit(io, ['merge-base', '--independent', ...shas], cwd)
+    if (ran === undefined || ran.exitCode !== 0) return stacks
+    independent = linesOf(ran.stdout)
+    cache.independent.clear()
+    cache.independent.set(key, independent)
+  }
+  const free = new Set(independent)
+  const contained = shas.filter(sha => !free.has(sha))
+  await inParallel(contained, WIDTH, async sha => {
+    // Each pair's answer is kept by both commits, so a moved branch asks only its own pairs again.
+    const asked = await inParallel(shas.filter(other => other !== sha), WIDTH, async other => {
+      const pair = `${sha}<${other}`
+      let isIn = cache.ancestors.get(pair)
+      if (isIn === undefined) {
+        isIn = await asks(io, ['merge-base', '--is-ancestor', sha, other], cwd)
+        if (isIn !== undefined) cache.ancestors.set(pair, isIn)
+      }
+      return isIn === true ? other : undefined
+    })
+    const base = (bySha.get(sha) as BranchRead[])[0] as BranchRead
+    for (const top of asked) if (top !== undefined) for (const branch of bySha.get(top) ?? []) stacks.push({ top: branch.name, base: base.name })
+  })
+  return stacks
+}
+
+/** Every folder above each file: `a/b/c.ts` gives `a` and `a/b`. */
+function foldersOf(files: ReadonlySet<string>): Set<string> {
+  const folders = new Set<string>()
+  for (const file of files) for (let at = file.lastIndexOf('/'); at > 0; at = file.lastIndexOf('/', at - 1)) folders.add(file.slice(0, at))
+  return folders
+}
+
+/** The files two sides both touch, and (#22) a file on one side that is a folder on the other: `docs` against `docs/readme.md`. */
+export function meeting(a: ReadonlySet<string>, b: ReadonlySet<string>): string[] {
+  const underA = foldersOf(a), underB = foldersOf(b)
+  return [...new Set([...[...b].filter(file => a.has(file) || underA.has(file)), ...[...a].filter(file => underB.has(file))])].sort()
+}
+
+/**
+ * Pairs of work heading for the same files: committed files since the trunk
+ * and uncommitted files in their worktrees. Where both committed the files, the
+ * pair goes through merge-tree; past this refresh's budget it is unchecked,
+ * never a verdict. A stack is not a clash.
+ */
+async function clashesOf(io: Io, cwd: string, branches: readonly BranchRead[], worktrees: readonly TreeRead[], stacks: readonly Stack[], cache: Cache, objects: string | undefined, common: string, generated: readonly string[], moved?: (sha: string) => boolean): Promise<Clash[]> {
+  // A pair that shares only built files is a rebuild after merge (backlog 14), whatever git says of it.
+  const built = (files: readonly string[]): { isGenerated?: true } => (generated.length > 0 && files.length > 0 && files.every(file => isGenerated(file, generated)) ? { isGenerated: true } : {})
+  // What a copied clash line names: both branches with their tips, and how many files in all.
+  const facts = (a: BranchRead, b: BranchRead, files: readonly string[]): Pick<Clash, 'between' | 'fileCount'> => ({
+    between: { a: { branch: a.name, tip: a.sha.slice(0, 7) }, b: { branch: b.name, tip: b.sha.slice(0, 7) } },
+    fileCount: files.length,
+  })
+  const isStack = new Set(stacks.flatMap(one => [`${one.top}|${one.base}`, `${one.base}|${one.top}`]))
+  const dirtyOf = new Map<string, Set<string>>()
+  for (const tree of worktrees) if (tree.branch !== undefined && (tree.files?.length ?? 0) > 0) dirtyOf.set(tree.branch, new Set(tree.files))
+  const members = branches.filter(one => (one.files?.length ?? 0) > 0 || dirtyOf.has(one.name))
+  const clashes: Clash[] = []
+  let merged = 0
+  const pending: { a: BranchRead; b: BranchRead; shared: string[]; isUncommitted: boolean }[] = []
+  for (let i = 0; i < members.length; i += 1) {
+    const a = members[i] as BranchRead
+    const inA = new Set(a.files ?? [])
+    const dA = dirtyOf.get(a.name) ?? new Set<string>()
+    for (let j = i + 1; j < members.length; j += 1) {
+      const b = members[j] as BranchRead
+      const inB = new Set(b.files ?? [])
+      const dB = dirtyOf.get(b.name) ?? new Set<string>()
+      const stacked = isStack.has(`${a.name}|${b.name}`)
+      if (stacked) {
+        const bothDirty = meeting(dA, dB)
+        if (bothDirty.length > 0) clashes.push({ a: a.name, b: b.name, level: 'overlap', files: bothDirty.slice(0, 3), isUncommitted: true, ...built(bothDirty), ...facts(a, b, bothDirty) })
+        continue
+      }
+      const allA = new Set([...inA, ...dA])
+      const allB = new Set([...inB, ...dB])
+      const shared = meeting(allA, allB)
+      if (shared.length === 0) continue
+      const bothCommitted = meeting(inA, inB)
+      const isUncommitted = shared.length > bothCommitted.length
+      if (bothCommitted.length === 0) {
+        clashes.push({ a: a.name, b: b.name, level: 'overlap', files: shared.slice(0, 3), isUncommitted: true, ...built(shared), ...facts(a, b, shared) })
+        continue
+      }
+      pending.push({ a, b, shared, isUncommitted })
+    }
+  }
+  await inParallel(pending, WIDTH, async ({ a, b, shared, isUncommitted }) => {
+    const [x, y] = a.sha < b.sha ? [a.sha, b.sha] : [b.sha, a.sha]
+    const key = `${x}:${y}`
+    let conflicts = cache.merges.get(key)
+    // Without a scratch folder, or when git ran and gave no answer, the pair cannot be tested here; else it waits its turn.
+    let cannot = objects === undefined
+    if (conflicts === undefined && (moved === undefined ? merged < MOST_PAIR_MERGES : merged < MOST_PAIR_MERGES_QUICK && (moved(a.sha) || moved(b.sha)))) {
+      merged += 1
+      conflicts = await mergeTree(io, cwd, objects, common, x, y)
+      if (conflicts !== undefined) cache.merges.set(key, conflicts)
+      else cannot = true
+    }
+    const files = [...new Set([...(conflicts ?? []), ...shared])]
+    clashes.push({
+      a: a.name,
+      b: b.name,
+      level: conflicts === undefined ? 'unchecked' : conflicts.length > 0 ? 'conflict' : 'overlap',
+      files: files.slice(0, 3),
+      isUncommitted,
+      ...built(files),
+      ...(conflicts === undefined ? { unchecked: cannot ? 'cannot' as const : 'queued' as const } : {}),
+      ...facts(a, b, files),
+    })
+  })
+  const rank = (clash: Clash): number => (clash.level === 'conflict' ? 0 : clash.level === 'overlap' ? 1 : 2)
+  return clashes.sort((p, q) => rank(p) - rank(q) || p.a.localeCompare(q.a) || p.b.localeCompare(q.b))
+}

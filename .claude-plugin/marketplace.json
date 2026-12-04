@@ -1,0 +1,13 @@
+{
+  "name": "oh-my-clawd",
+  "owner": {
+    "name": "Oh My Clawd"
+  },
+  "plugins": [
+    {
+      "name": "oh-my-clawd",
+      "source": "./"
+    }
+  ],
+  "description": "Your repository as a live picture beside the chat: each piece of work is a car in its lane, each chat is a Clawd critter riding its car, and every decision waiting on you shows as a question."
+}

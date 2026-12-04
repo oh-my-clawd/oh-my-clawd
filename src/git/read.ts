@@ -292,6 +292,11 @@ function counted(io: Io, here: string) {
     }
     // Exit 1 means a conflict or no common ancestor/ancestry, both valid answers.
     if (ran.exitCode === 1 && (argv[0] === 'merge-tree' || argv[0] === 'merge-base' && argv[1] !== '--independent')) return ran
+    // Disconnected histories leave this comparison unchecked. Other errors still fail the read.
+    if (ran.exitCode === 128 && (
+      argv[0] === 'diff' && argv[1] === '--name-only' && ran.stderr.trimEnd() === `fatal: ${argv[2]}: no merge base` ||
+      argv[0] === 'merge-tree' && ran.stderr.trimEnd() === 'fatal: refusing to merge unrelated histories'
+    )) return ran
     const spread = argv[0] === 'for-each-ref' && argv[1]?.includes('%(ahead-behind:')
     if (spread && ran.exitCode === 128 && ran.stderr.includes('ahead-behind:')) return ran // Unsupported format atom on older Git.
     const why = gitFailure(ran)
@@ -310,7 +315,7 @@ function counted(io: Io, here: string) {
  */
 async function mergeTree(io: Io, cwd: string, objects: string | undefined, common: string, a: string, b: string): Promise<string[] | undefined> {
   if (objects === undefined) return undefined
-  const ran = await tryGit(io, ['merge-tree', '--write-tree', '--name-only', '--no-messages', a, b], cwd, { GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${common}/objects`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' })
+  const ran = await tryGit(io, ['merge-tree', '--write-tree', '--name-only', '--no-messages', a, b], cwd, { LC_ALL: 'C', GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${common}/objects`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' })
   const files = parseMergeTree(ran.exitCode, ran.stdout)
   // #23: exit 1 is a conflict even where git lists no file (a folder rename), never a clean merge.
   return ran.exitCode === 1 && files?.length === 0 ? [readWords.unlistedConflict] : files
@@ -615,7 +620,7 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     if ((abOf(one.row.ref)?.ahead ?? 1) === 0) return
     const key = `${trunk.sha}:${one.row.sha}`
     if (!cache.files.has(key)) {
-      const ran = await tryGit(io, ['diff', '--name-only', `${trunk.sha}...${one.row.sha}`], cwd)
+      const ran = await tryGit(io, ['diff', '--name-only', `${trunk.sha}...${one.row.sha}`], cwd, { LC_ALL: 'C' })
       if (ran?.exitCode === 0) cache.files.set(key, linesOf(ran.stdout))
     }
     if (!cache.merges.has(key)) {

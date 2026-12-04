@@ -12,7 +12,7 @@ import { ancestorsOf, type Cache, type GitRead } from './git/read.ts'
 import { linesOf } from './git/parse.ts'
 import { tryGit, type Git } from './git/run.ts'
 import type { TaggedTips, TicketHistory } from './git/ticket-history.ts'
-import { allowsTicketApproval, askedByActor, canAnswer, chatLabel, CONFIRM_IN_CHAT, foldWaits, opensCard, shortName, waitsStopAt, type By, type DecisionEvent } from './decisions.ts'
+import { allowsTicketApproval, askedByActor, canAnswer, chatLabel, CONFIRM_IN_CHAT, foldWaits, opensCard, pauseState, shortName, ticketApprovalQuestion, waitsStopAt, type By, type DecisionEvent } from './decisions.ts'
 import { BAND_ROWS, clip, age, ageAgo, guidedWords, millisecondsPerSecond, noDrift, thresholds, ticketBand, ticketEmpty, ticketIdOf, ticketList, ticketNameLimit, ticketSaid, ticketSweep, ticketTab, ticketTold, ticketTool, ticketToolV2, ticketTyped, ticketWaits, words } from './words.ts'
 import { orchestratorEvent } from './roster.ts'
 import { isQuietPress, nextQuietTicket, quietSpell } from './quiet.ts'
@@ -99,7 +99,7 @@ export function parseTicketEvent(line: string): TicketEvent | undefined {
       return { kind: 'briefed', ...base, id: '' }
     case 'answered': {
       const stage = stageOf(one.stage)
-      return { kind: 'answered', ...base, decision: text(one.decision, 32), choice: text(one.choice, 40), is: text(one.is, 12), ...(stage === undefined ? {} : { stage }), ...(pausedStage === undefined ? {} : { pausedStage }) }
+      return { kind: 'answered', ...base, decision: text(one.decision, 32), choice: text(one.choice, 40), is: text(one.is, 12), ...(stage === undefined ? {} : { stage }), ...(pausedStage === undefined ? {} : { pausedStage }), ...(one.keepsState === true ? { keepsState: true } : {}) }
     }
     case 'delivery-claimed':
       return { kind: 'delivery-claimed', ...base, decision: text(one.decision, 32) }
@@ -264,6 +264,7 @@ function ticketTimeline(input: TicketInputs): readonly (TicketEvent | RecordedAn
     else {
       if (answered.ticketFact.approves) fact.stage = 'approved' // as recorded: the rule judges new answers only
       fact.pausedStage = pausedStageOf(answered.ticketFact.pausedStage)
+      if (answered.ticketFact.keepsState === true) fact.keepsState = true
     }
     if (!recorded.has(answerKey(fact))) answers.set(answered, { fact, order: answered.ticketFact?.preceding ?? Infinity })
   })
@@ -342,14 +343,14 @@ export function ticketsOf(input: TicketInputs): Tickets {
       ticket.state = one.kind
       if (one.pausedStage !== undefined || !pauses.has(one.id)) pauses.set(one.id, { at: one.at, stage: one.pausedStage })
     } else if (one.kind === 'answered') {
-      if (one.is === 'later') ticket.state = 'parked'
-      else if (one.is === 'no' || one.is === 'deny') ticket.state = 'dropped'
-      else ticket.state = 'open'
-      if (ticket.state === 'open') pauses.delete(one.id)
-      else if (one.pausedStage !== undefined || !pauses.has(one.id)) pauses.set(one.id, { at: one.at, stage: one.pausedStage })
       if ('mockUpAt' in one && one.mockUpAt !== undefined) {
         mockUps.set(one.id, Math.max(mockUps.get(one.id) ?? -Infinity, one.mockUpAt))
       }
+      // Older records lack this flag and retain their original effect on the board.
+      if (one.keepsState) continue
+      ticket.state = pauseState(one.is) ?? 'open'
+      if (ticket.state === 'open') pauses.delete(one.id)
+      else if (one.pausedStage !== undefined || !pauses.has(one.id)) pauses.set(one.id, { at: one.at, stage: one.pausedStage })
       const stage = 'ask' in one && one.ask !== undefined ? approvalStage(mine.at(-1)!.stage, one.decision, one.choice, one.ask.asks, one.ask.title) : one.stage
       if (stage !== undefined && ticket.state === 'open') mine.push({ at: one.at, stage })
     } else if (one.kind === 'sent') sentLast.set(`${one.id}|${one.decision}`, one)
@@ -754,22 +755,29 @@ export function planAnswer(verb: 'go' | 'later' | 'no', ticket: Ticket, arg?: st
 /** The facts an answer to a ticket's decision writes into the ticket log. */
 function approvalStage(current: TicketStage, decision: string, choice: string, asks: string, title?: string): TicketStage | undefined {
   // A typed Go on an idea has no question and requests the advance directly.
-  const isApproval = allowsTicketApproval(choice, decision === '' ? 'build' : asks, title)
+  const isApproval = allowsTicketApproval(choice, asks, title, decision)
   return isApproval && rank(current) < rank('approved') ? 'approved' : undefined
 }
 
 export function answeredFact(ticket: Ticket, decision: string, choice: string, is: string, asks: string, now: number, by: TicketBy, title?: string): TicketAnswer {
   const stage = approvalStage(ticket.stage, decision, choice, asks, title)
-  const paused = is === 'later' || is === 'no' || is === 'deny'
-  return { kind: 'answered', id: ticket.id, at: now, by, decision, choice, is, ...(stage === undefined ? {} : { stage }),
-    ...(paused ? { pausedStage: { stage: ticket.stage, stageSince: ticket.stageSince } } : {}) }
+  const fact: TicketAnswer = { kind: 'answered', id: ticket.id, at: now, by, decision, choice, is }
+  if (stage !== undefined) fact.stage = stage
+  if (pauseState(is)) {
+    if (ticketApprovalQuestion(asks, title, decision)) fact.pausedStage = { stage: ticket.stage, stageSince: ticket.stageSince }
+    else fact.keepsState = true
+  }
+  return fact
 }
 
 /** What a chat is told of a pressed or typed answer to one of its ticket's decisions. */
 export function ticketAnswerText(ticket: Ticket, decision: Pick<Decision, 'id' | 'title' | 'asks'>, choice: string, is: string): string {
-  if (is === 'later' && (decision.asks === 'mock-up' || decision.asks === 'answer')) return ticketTold.parked(ticket.id, ticket.title)
-  if (is === 'no' && (decision.asks === 'mock-up' || decision.asks === 'answer')) return ticketTold.dropped(ticket.id, ticket.title)
-  if ((decision.asks === 'merge' || decision.asks === 'release') && is !== 'later' && is !== 'no') return ticketTold.confirmFirst(decision.id, decision.title, choice, ticket.id)
+  const pause = pauseState(is)
+  if (pause && ticketApprovalQuestion(decision.asks, decision.title, decision.id)) {
+    const text = ticketTold[pause](ticket.id, ticket.title)
+    return decision.id ? noDrift.waitAttribution(decision.id, text) : text
+  }
+  if (!pause && (decision.asks === 'merge' || decision.asks === 'release')) return ticketTold.confirmFirst(decision.id, decision.title, choice, ticket.id)
   return ticketTold.answered(ticket.id, decision.id, decision.title, choice)
 }
 

@@ -101,6 +101,7 @@ export function createTicketReplay() {
         else visit.cutAt = undefined
       }
       for (const job of car.waiting) observeJob(job, current.get(job.current.actor.id), yard)
+      if (!car.visit && !car.waiting.length) car.seen.clear()
       for (const rider of rides) {
         if (car.seen.has(rider.actor.id)) continue
         car.seen.add(rider.actor.id)

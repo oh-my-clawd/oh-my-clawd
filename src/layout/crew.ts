@@ -9,7 +9,7 @@ import { heldOf, isOrchestrator, readableChatName } from '../names.ts'
 import { critterAction } from './scene.ts'
 import { bandOf, openWaits } from '../tickets.ts'
 import { isEmptyAgentBranch } from '../git/parse.ts'
-import { captionLimits, compactLine, crewLimits, crewWide, crewWords as cw, ellipsis, leadHat, noDrift, paneRowPx, thresholds, waitIsRed, words } from '../words.ts'
+import { captionLimits, crewLimits, crewWide, crewWords as cw, ellipsis, leadHat, noDrift, paneRowPx, thresholds, waitIsRed, words } from '../words.ts'
 import { textAdvance, textWidth } from './text-width.ts'
 
 type CrewActor = Omit<Actor, 'seenAt'> & { seenAt?: number; context?: ChatContext }
@@ -46,15 +46,10 @@ export function crewUsageOf(value: unknown): CrewContext | undefined {
 
 export function crewContextText(context: (CrewContext & ChatContext) | undefined): string | undefined {
   if (context === undefined) return undefined
-  const { tokens, window, percent, compactAt, autoCompactThreshold } = context
-  if (tokens !== undefined && autoCompactThreshold !== undefined) {
-    const limit = Math.min(compactLine, autoCompactThreshold)
-    const used = Math.round(tokens / limit * crewLimits.usagePercentMax)
-    return cw.context([cw.contextTokens(tokens, limit), cw.percent(used)].join(words.separator))
-  }
+  const { tokens, window, percent, compactAt } = context
   const bits = [
     tokens === undefined ? undefined : cw.contextTokens(tokens, window),
-    percent === undefined ? undefined : cw.percent(percent),
+    percent === undefined ? undefined : cw.percent(Math.round(percent)),
     compactAt === undefined ? undefined : cw.compactAt(compactAt),
   ].filter(bit => bit !== undefined)
   return bits.length ? cw.context(bits.join(words.separator)) : undefined

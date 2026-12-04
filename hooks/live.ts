@@ -1917,9 +1917,10 @@ export function guideTabs() {
   // Before Git the band may be waiting for the first chat to claim the guide.
   // In a readable repository, only an actual guide takes over manual commands.
   const awaitingGit = !held.read.ok && !!repoOfHeld(true) && !setupOwner && !setupRun.settings
-  const managed = awaitingGit || setupOwner?.guided && !!currentGuideStep()
-  return { common: storeCommon, guided: !!setupOwner?.guided, managed: !!managed, yard: !managed || held.read.ok,
-    crew: managed ? held.read.ok && !!setup?.crew && !!setup.lanes?.length : ticketsOn || !!setupOwner?.guided,
+  const guided = !!setupOwner?.guided && setupOwner.session === session
+  const managed = awaitingGit || guided && !!currentGuideStep()
+  return { common: storeCommon, guided, managed, yard: !managed || held.read.ok,
+    crew: managed ? held.read.ok && !!setup?.crew && !!setup.lanes?.length : ticketsOn || guided || setup?.guide === 'Skip',
     tickets: managed ? held.read.ok && guidePlace().hasTicket : ticketsOn || setup?.guide === 'Skip' }
 }
 
@@ -2317,6 +2318,7 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
       answer.ticketFact = {
         approves: fact.stage === 'approved',
         preceding: ticketEvents.filter(one => one.id === ticket.id && one.at === now).length,
+        ...(fact.keepsState ? { keepsState: true } : {}),
         ...(fact.pausedStage === undefined ? {} : { pausedStage: fact.pausedStage }),
       }
     }
@@ -2678,7 +2680,7 @@ export async function ticketCall($: EngineInterface, input: unknown): Promise<st
           return await syncGuide($, folder, fields) ?? ticketSaid.notWritten
         }
         if (action === 'orchestrate' ||
-            ['guide', 'role', 'project', 'name', 'path', 'folder', 'move', 'git', 'init'].includes(step)) {
+            ['role', 'project', 'name', 'path', 'folder', 'move', 'git', 'init'].includes(step)) {
           // A status request reports the outstanding press, including during its hold.
           // Only an explicit guide answer enters the advance/write path.
           const open = held?.yard?.decisions.find(one => one.setup && one.session === session && !one.answer && one.settledAt === undefined)
@@ -3098,6 +3100,13 @@ export async function ticketCommand($: EngineInterface, args: string): Promise<s
   }
 }
 
+function typedAnswerText(ticket: Ticket, choice: string, events: readonly TicketEvent[], sender: string): string {
+  const is = answerIs(choice)
+  return is === 'go'
+    ? ticketTold.startThis(ticket.id, ticket.title, ticket.lane, ticket.why, goKey(events, ticket.id, sender))
+    : ticketAnswerText(ticket, { id: '', title: ticket.title, asks: 'answer' }, choice, is)
+}
+
 async function typedAnswer($: EngineInterface, command: Extract<Command, { kind: 'answer' }>, repo: Repo): Promise<string> {
   // #1: a typed answer acts on the repository the chat is in now, not the one last read.
   if (!await readSwitch($, repo)) return ticketTyped.off
@@ -3126,7 +3135,7 @@ async function typedAnswer($: EngineInterface, command: Extract<Command, { kind:
   const candidates = await ticketRoutes($, repo, ownerTicket, tickets.orchestrator)
   const events = [answeredFact(ticket, '', choice, answerIs(choice), 'answer', now, who), ticketDeliveryClaim(ticket.id, who, now)]
   if (!await appendTicketLog($, events, repo)) return ticketSaid.notWritten
-  const text = plan.kind === 'idea' ? ticketTold.startThis(ticket.id, ticket.title, ticket.lane, ticket.why, goKey(events, ticket.id, who.session)) : plan.kind === 'park' ? ticketTold.parked(ticket.id, ticket.title) : ticketTold.dropped(ticket.id, ticket.title)
+  const text = typedAnswerText(ticket, choice, events, who.session)
   const done = plan.kind === 'park' ? ticketTyped.parked(ticket.id) : ticketTyped.dropped(ticket.id)
   const told = await tell($, candidates, text, repo)
   const receiptSaved = await appendTicketLog($, [sentEvent(ticket.id, '', choice, told, who, now)], repo)
@@ -3160,7 +3169,7 @@ async function retryHeld($: EngineInterface, repo: Repo): Promise<void> {
       const root = yard.tickets?.orchestrator
       const candidates = one.why === noDrift.unconfirmedDelivery ? heldCandidates(one, ownerTicket, root) : await ticketRoutes($, repo, ownerTicket, root)
       if (candidates.length === 0) continue
-      const text = isIdea ? ticketTold.startThis(ticket.id, ticket.title, ticket.lane, ticket.why, goKey(ticketEvents, ticket.id, who.session)) : is === 'later' ? ticketTold.parked(ticket.id, ticket.title) : ticketTold.dropped(ticket.id, ticket.title)
+      const text = typedAnswerText(ticket, one.choice, ticketEvents, who.session)
       const at = Math.max(await $.clock.now(), one.at)
       if (!await appendTicketLog($, [ticketDeliveryClaim(ticket.id, who, at)], repo)) return
       const told = await tell($, candidates, text, repo)
@@ -3195,8 +3204,9 @@ export async function ticketBriefingNote($: EngineInterface): Promise<string | u
 /** Session instructions for tickets, the current guided step or the guided chat's saved release command. */
 export async function ticketPromptNote($: EngineInterface): Promise<string | undefined> {
   try {
-    if (setupOwner?.guided && setupOwner.session === session && currentGuideStep()) {
-      return [guidedWords.rule, guidePrompt(currentGuideStep(), setup ?? {})].filter(Boolean).join('\n')
+    const step = setupOwner?.guided && setupOwner.session === session ? currentGuideStep() : undefined
+    if (step && step !== 'guide') {
+      return [guidedWords.rule, guidePrompt(step, setup ?? {})].filter(Boolean).join('\n')
     }
     if (!(await ticketsSwitched($))) {
       const repo = await currentRepo($, true)

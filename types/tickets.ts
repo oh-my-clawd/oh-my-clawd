@@ -33,7 +33,7 @@ export type TicketEvent =
   /** This chat is the repository's orchestrator; the newest claim wins. */
   | { kind: 'orchestrator'; id: ''; at: number; by: TicketBy; target?: TicketBy; name?: string }
   /** An answer, pressed or typed, as a fact: `decision` is the filed decision it answered, '' for a typed Go on a fresh idea. */
-  | { kind: 'answered'; id: string; at: number; by: TicketBy; decision: string; choice: string; is: string; stage?: TicketStage; pausedStage?: PausedStage }
+  | { kind: 'answered'; id: string; at: number; by: TicketBy; decision: string; choice: string; is: string; stage?: TicketStage; pausedStage?: PausedStage; keepsState?: true }
   | { kind: 'delivery-claimed'; id: string; at: number; by: TicketBy; decision: string }
   /** A send: who pressed (`by`), where it went, whether it arrived. */
   | { kind: 'sent'; id: string; at: number; by: TicketBy; decision: string; choice: string; to: TicketTarget; via: SendVia; isDelivered: boolean; why?: string }

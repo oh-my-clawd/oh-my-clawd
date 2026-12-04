@@ -109,7 +109,7 @@ export type DecisionEvent =
       /** The ticket this decision belongs to (T12): its answer is a fact in the ticket log. */
       ticket?: string
     }
-  | { kind: 'answered'; id: string; at: number; by: By; version?: number; choice: string; is: Answer['is']; ticket?: string; ticketFact?: { approves: boolean; preceding: number; pausedStage?: PausedStage }; note?: string; subject?: string; wasBlocking?: boolean }
+  | { kind: 'answered'; id: string; at: number; by: By; version?: number; choice: string; is: Answer['is']; ticket?: string; ticketFact?: { approves: boolean; preceding: number; pausedStage?: PausedStage; keepsState?: true }; note?: string; subject?: string; wasBlocking?: boolean }
   | { kind: 'closed'; id: string; at: number; by: By; version?: number; reason: string; fromPress?: true }
   | { kind: 'pressed'; id: string; at: number; by: 'person'; session: string; version: number; choice: string; to?: string; message?: string }
   | { kind: 'delivery-claimed'; id: string; at: number; by: By; version: number; pressAt: number; pressSession: string; ticket?: string }
@@ -455,10 +455,19 @@ function asksForTicketApproval(title: string): boolean {
   return ticketApproval.advanceQuestions.some(pattern => pattern.test(question))
 }
 
+export function ticketApprovalQuestion(asks: string, title?: string, decision?: string): boolean {
+  return decision === '' || asks === 'build' || (asks === 'mock-up' && title !== undefined && asksForTicketApproval(title))
+}
+
+export function pauseState(is: string) {
+  if (is === 'later') return 'parked'
+  if (is === 'no' || is === 'deny') return 'dropped'
+}
+
 /** A lever colour or a selected label does not carry permission to advance a ticket. */
-export function allowsTicketApproval(choice: string, asks: string, title?: string): boolean {
+export function allowsTicketApproval(choice: string, asks: string, title?: string, decision?: string): boolean {
   const said = choice.replace(/\s*\(recommended\)\s*$/i, '').trim()
-  return ticketApproval.affirmative.test(said) && !ticketApproval.refusal.test(said) && (asks === 'build' || (asks === 'mock-up' && title !== undefined && asksForTicketApproval(title)))
+  return ticketApproval.affirmative.test(said) && !ticketApproval.refusal.test(said) && ticketApprovalQuestion(asks, title, decision)
 }
 
 /** The answer word a choice stands for, for the lever and the log. */
@@ -498,9 +507,9 @@ export function answerText(decision: Pick<Decision, 'id' | 'title' | 'source'> &
 
 export function pressMessage(decision: Decision, choice: string, ticketMessage?: string): string {
   if (decision.isProduction === true || decision.options?.[0] === CONFIRM_IN_CHAT) return noDrift.requestLiveCard(waitKey(decision), decision.title)
+  if (ticketMessage !== undefined && pauseState(answerIs(choice))) return ticketMessage
   if (decision.asks === 'merge' || decision.source === 'git') return noDrift.order(decision.id, decision.title, choice, waitKey(decision))
-  if (ticketMessage === undefined) return answerText(decision, choice)
-  return (decision.asks === 'mock-up' || decision.asks === 'answer') && (answerIs(choice) === 'later' || answerIs(choice) === 'no') ? noDrift.waitAttribution(decision.id, ticketMessage) : ticketMessage
+  return ticketMessage ?? answerText(decision, choice)
 }
 
 // ---- Folding: the decisions now -----------------------------------------------------

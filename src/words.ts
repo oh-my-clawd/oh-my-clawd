@@ -1757,7 +1757,6 @@ export const rules = [
   'By default, message another chat only to hand over work or ask; status goes on the board or in notes. Batch it, and send work straight to whoever does it next.',
   "Don't wake a big idle chat for a small thing; a timer checks in code and wakes a chat only when something changed.",
   "The scribe keeps the paper trail: a small, fresh chat on a cheap model, woken by commits, merges, ticket moves and closed asks, not by a timer alone; it writes only real changes and answers the lead's questions.",
-  guidedWords.rule,
 ].join('\n')
 export const rulesText = () => `Oh My Clawd rules v${RULES_VERSION}\n${rules}`
 export const ticketPromptV2 = (orchestrator?: string) => [

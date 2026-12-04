@@ -2,6 +2,10 @@
 
 # Oh My Clawd
 
+One live picture of your Git repository and every Claude Code chat working in it.
+
+![The band above the prompt asks one question, and the Tickets tab below it shows every piece of work as a car in its lane, from idea to live](docs/readme.png)
+
 Hello! I'm Half-Pixel, the originator and main designer who built this mod.
 
 If you have ever had more than one Claude Code chat going at once, pull up a chair. This was made for you.
@@ -19,8 +23,6 @@ Oh My Clawd is a Claude Code plugin that puts all of it in one picture. It sits 
 So you can stop asking and start looking. The crew stays busy, your decisions reach you while they still matter, and the project stays yours.
 
 One promise before we go on. Oh My Clawd watches, and it passes your answers to the chat that asked. It never changes, merges or releases your repository itself. That part stays with you, which is the whole idea.
-
-![The band above the prompt asks one question, and the Tickets tab below it shows every piece of work as a car in its lane, from idea to live](docs/readme.png)
 
 ## How this happened
 
@@ -42,7 +44,9 @@ It runs in Claude Code on Windows and macOS. Linux has not been tried. The lates
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**. Click **Add marketplace**, enter `oh-my-clawd/oh-my-clawd`, then click **Add plugin**.
 
-Start a new chat in a Git repository and type `/clawd`. Claude Code Desktop shows the pictures. The terminal uses text for the band. Only chats in the Claude desktop app can save tickets, questions and set-up choices because saving needs a desktop session ID.
+Start a new chat in a Git repository and the pane opens by itself. Type `/clawd` to open it by hand; the first time, that also turns tickets on. Claude Code Desktop shows the pictures. The terminal uses text for the band. Only chats in the Claude desktop app can save tickets, questions and set-up choices because saving needs a desktop session ID.
+
+When Claude asks for permission to run something, that prompt shows only in its own chat. The band doesn't list it.
 
 For chat titles and answer delivery checks that read transcripts, Claude Code needs `node` (Node.js 24 or later) on its PATH.
 
@@ -54,13 +58,17 @@ The chat suggests lanes and the band asks **Assemble this crew?** Choose **Assem
 
 Change your choices later in **Crew → Set-up**. If `tracks.json` or `signalbox.tracks.json` already defines lanes, the band uses them and skips the guide.
 
-## Local data and motion
+## Local data and settings
 
-The plugin reads Git, Claude Code chat transcripts, the Claude desktop app’s session records and chat list, and Codex session logs. It reads these only on this computer. It writes its own local data, including chat heartbeats, tickets, decisions, set-up answers and the activity log, in the `oh-my-clawd/` subfolder of your Claude config directory (`~/.claude/` by default, or `CLAUDE_CONFIG_DIR`). Merge analysis uses a scratch bare repository in the system temp folder. The plugin never fetches from Git remotes. It reads the remote information already stored in your local repository. Actions in the panel go to the coordinating chat. The plugin itself never changes, merges or releases your repository.
+The plugin reads Git, Claude Code chat transcripts, the Claude desktop app’s session records and chat list, and Codex session logs. It reads these only on this computer. From a recent Codex log it takes the session's id, start time and folder. If that folder is in this repository, it also checks whether the last task started or finished, and it uses nothing else from the log. The plugin writes its own local data, including chat heartbeats, tickets, decisions, set-up answers and the activity log, in the `oh-my-clawd/` subfolder of your Claude config directory (`~/.claude/` by default, or `CLAUDE_CONFIG_DIR`). Merge analysis uses a scratch bare repository in the system temp folder. The plugin never fetches from Git remotes. It reads the remote information already stored in your local repository. Actions in the panel go to the coordinating chat. The plugin itself never changes, merges or releases your repository.
 
 Where tickets are on, each chat gets a short set of working rules in its instructions until you run `/clawd tickets off`, unless that chat still has a guided step or a saved release command from the guide.
 
-In the plugin settings, turn **Motion** (`motion`) off for steady lights and still pictures of the current state.
+The plugin settings:
+
+- **Open on start** (`openOnStart`): turn it off to open the pane only with `/clawd`.
+- **Motion** (`motion`): turn it off for steady lights and still pictures of the current state.
+- **Pixels per pane column** (`pixelsPerColumn`): change it only if the Yard is drawn too wide or too narrow for its pane.
 
 ## Remove it
 

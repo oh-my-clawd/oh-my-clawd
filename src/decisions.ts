@@ -670,6 +670,14 @@ export function supersededWaits(events: readonly DecisionEvent[], by: By, now: n
     .map(({ asked }): DecisionEvent => ({ kind: 'closed', id: asked.id, at: now, by, version: waitVersion(asked), reason: noDrift.superseded }))
 }
 
+// A living child with the same title also closes a new card. Compare first-seen times if that happens.
+export function startedWaits(events: readonly DecisionEvent[], by: By, others: readonly Heartbeat[], now: number): DecisionEvent[] {
+  return [...foldWaits(events).values()]
+    .filter(({ asked, answered, closed }) => answered === undefined && closed === undefined && asked.by.session === by.session && asked.auto === 'start'
+      && others.some(beat => beat.parentSession === by.session && beat.name === asked.title && beat.at > asked.at))
+    .map(({ asked }): DecisionEvent => ({ kind: 'closed', id: asked.id, at: now, by, version: waitVersion(asked), reason: noDrift.started }))
+}
+
 /**
  * T358: this chat's open next-step questions as the panes show them (one per question), oldest first: what its next message may answer.
  * T383: `repeated` names filed asks that a next-step question of the same turn repeated, so they are named too.

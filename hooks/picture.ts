@@ -9,7 +9,7 @@ import { yardMapWriter } from '../src/draw/yardmap.ts'
 import { liveYard, pendingPress, ticketMovesBetween } from './live.ts'
 import { drawHover } from '../src/draw/hover.ts'
 import { carSpotBox, CELL, sidingCountSpot } from '../src/answering.ts'
-import { burstTimes, emptyScore, enqueue, queueEvents, nextCueAt, cueAt, cueSession, showCues, OLD_NEWS_MS, visitsRoof, type Cue, type MoveFact, type MoveFits, type Reading } from '../src/draw/playlist.ts'
+import { burstTimes, emptyScore, enqueue, queueEvents, nextCueAt, cueAt, cueSession, showCues, OLD_NEWS_MS, visibleStart, visitsRoof, type Cue, type MoveFact, type MoveFits, type Reading } from '../src/draw/playlist.ts'
 import { onYardRoof, projectYardMoves, yardMapMoves } from '../src/draw/yard-moves.ts'
 import { readNoticeLines, yardEvents } from '../src/model.ts'
 import { waitKey } from '../src/decisions.ts'
@@ -251,7 +251,7 @@ export function motionClock(now:number) {
   const yard=score.previous, session=yard?.actors.find(a => a.kind==='this-chat')?.session
   const cues = reduced ? [] : drawnCues(now,c => c.move==='leap' || c.move==='landing' ||
     c.event.kind==='newcomer' && c.event.parent===session)
-  return {cue:cues[0],eventCount:score.eventCount,pending:session ? score.pending.get(session)?.[0] : undefined,
+  return {cue:cues[0],eventCount:score.eventCount,pending:session ? visibleStart(score.pending.get(session),now) : undefined,
     arrivals:score.cues.filter(c => c.move==='leap' && score.presented.has(c.event.id) && now<c.end),
     walkAt:score.cues.find(c=>c.move==='walk' && score.presented.has(c.event.id) && now<c.end)?.at}
 }

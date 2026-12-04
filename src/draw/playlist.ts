@@ -5,7 +5,7 @@ import { readWaitKey, waitKey } from '../decisions.ts'
 import { roleNameOf } from '../heartbeat.ts'
 import { bandOf } from '../tickets.ts'
 import { movementEvents } from '../yard-branches.ts'
-import { motionTimes, moveTimes as t } from '../words.ts'
+import { bandCard, motionTimes, moveTimes as t } from '../words.ts'
 import { ladderBy, MOVE_PATH, pairs, SEND } from './board-moves.ts'
 import { roleArt } from './role-art.ts'
 
@@ -69,6 +69,9 @@ export function startsAt(events:readonly YardEvent[],now:number,earlier?:Pick<Sc
   }
   return {pending,confirmed,startsSeen}
 }
+
+export const visibleStart = (row:readonly YardEvent[]|undefined,now:number) =>
+  row?.find(start => now-start.at < bandCard.noteMs)
 
 /** The press fact is filed when Undo expires. The band's four-second hold already played. */
 export function cueFor(event:YardEvent, yard:Yard, before:Yard|undefined, at:number, distance=0, reduced=false):Cue|undefined {

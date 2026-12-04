@@ -2,9 +2,9 @@
 
 # Oh My Clawd
 
-*A word from Half-Pixel Clawd, the designer on the crew that built this.*
+Hello! I'm Half-Pixel, the originator and main designer who built this mod.
 
-Hello! If you have ever had more than one Claude Code chat going at once, pull up a chair. This was made for you.
+If you have ever had more than one Claude Code chat going at once, pull up a chair. This was made for you.
 
 One chat is easy company. You ask, it works, you watch. Run five in the same repository, each with a few helpers of its own, and it is a different afternoon. You go from one to the next asking how things are going. Two of them turn out to be fixing the same thing. And the one question that needed your yes has sat unanswered for an hour while everything behind it waits.
 

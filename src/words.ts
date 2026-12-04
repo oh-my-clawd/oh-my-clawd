@@ -1823,6 +1823,7 @@ export const noDrift = {
   appSendQueued: /\bMessage queued\b/i,
   appSendRejected: /\bMessage not delivered\b/i,
   superseded: 'superseded',
+  started: 'started',
   appWouldNotWake: 'the app would not wake it',
   productionPending: 'There is already a go-live question open',
   notOpen: 'That question is no longer open',

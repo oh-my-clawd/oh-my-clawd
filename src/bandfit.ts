@@ -509,6 +509,7 @@ export function bandPictures(yard: Yard, band: Exclude<Band,{ kind: 'off' }>, c:
   }
   for (const a of helpers) if (a.status === 'done') due(a.statusSince ?? a.seenAt,bandCard.finishMs)
   due(deploy?.nextAt)
+  due(start?.at,bandCard.noteMs)
   if (crew.some(a => a.status === 'working')) due(crewLeavesAt)
   if (clock.motion) {
     due(history.handover?.at,bandCard.handoverMs)

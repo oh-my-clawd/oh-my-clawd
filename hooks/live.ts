@@ -20,7 +20,7 @@ import { bandCard, closeIdPrefixLength, compactToast, crewLimits, firstStartWord
 import { untrackedBranch } from '../src/untracked.ts'
 import { freshWatch, hasOpenAsk, needsNudge, textLeavesWait, toolLeavesWait, toolWait, type TurnWatch } from '../src/waitnudge.ts'
 import { batchesOf, inboxOf, isDirectorChat, isModRepo, parseSeen, parseSnapMeta, SEEN_FILE, seenText, shortId, snapFiles, snapFolderName, unseenSnaps, versionOf, type Shown, type Snap, type SnapSource } from '../src/snaps.ts'
-import { answerIs, appDelivery, askedEvent, askOf, claimedDeliveryMessage, closeConflictingProduction, CONFIRM_IN_CHAT, deliveryNeedsGit, foldWaits, shortName, filedText, logName, mergeLogs, opensCard, ownAsks, pressMessage, pressPlan, productionCardClose, cardDismissed, prunedLines, quietAnswers, readWaitKey, retireGoneDeliveries, samePress, supersededWaits, openQuestions, withCardText, signalboxFolder, signalboxLines, uniqueWait, versionedAsk, waitingDeliveries, waitId, waitKey, waitVersion, wakeForPress, type AskedEvent, type By, type DecisionEvent, type PressEvent } from '../src/decisions.ts'
+import { answerIs, appDelivery, askedEvent, askOf, claimedDeliveryMessage, closeConflictingProduction, CONFIRM_IN_CHAT, deliveryNeedsGit, foldWaits, shortName, filedText, logName, mergeLogs, opensCard, ownAsks, pressMessage, pressPlan, productionCardClose, cardDismissed, prunedLines, quietAnswers, readWaitKey, retireGoneDeliveries, samePress, startedWaits, supersededWaits, openQuestions, withCardText, signalboxFolder, signalboxLines, uniqueWait, versionedAsk, waitingDeliveries, waitId, waitKey, waitVersion, wakeForPress, type AskedEvent, type By, type DecisionEvent, type PressEvent } from '../src/decisions.ts'
 import { answeredFact, branchFacts, briefingOf, candidatesOf, commandOf, firstReleaseAt, goKey, hasNoButtons, heldCandidates, heldPresses, isClosedAsk, HOLD_MS, yardListText, mergedSweepTickets, mergeTicketLogs, planAnswer, pressBriefing, sentEvent, startAsksClosed, ticketAction, ticketAnswerText, ticketBranch, ticketBranches, ticketHistorySince, ticketsOf, ticketsOnFrom, ticketToolAction, TICKET_SCHEMA, type Command, type ToolContext, type Told } from '../src/tickets.ts'
 import type { Ticket, TicketBy, TicketEvent, TicketRider, Tickets, TicketTarget } from '../types/tickets.ts'
 import { askEntry, branchEntries, cappedLines, chatEntries, chatEntry, committers, digestOf, eventCount, gitEntries, goneBranches, helperStarted, isDigestEntry, launchedHelperId, launchedSessionId, LOG_SHOWN, mergeSharedLogs, parseLogEntry, routineEntry, sameLog, ticketEntry, updateLogLines, worldEntries, type GitTips, type LogEntry } from '../src/sharedlog.ts'
@@ -1552,6 +1552,10 @@ export async function checkStore($: EngineInterface, onTimer = false): Promise<v
     void quietly(() => readSessions($, now))
     crew = dailyUses(crew, now)
     await composeTicketGit($, now)
+    if (others.length) await quietly(async () => {
+      const by = await byThis($, repo)
+      if (by !== undefined) await writeCloses($, startedWaits(logEvents, by, others, now), now, repo)
+    })
     updateBandDelivery($, now)
     pollCrewContexts($, held?.yard, now)
     await restorePress($, repo)

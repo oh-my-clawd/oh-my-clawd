@@ -16,7 +16,7 @@ import { helperPose } from './helper.ts'
 import { profileMove } from '../profile.ts'
 import { moveBegin, windowInk } from './moves.ts'
 import { deployArt, type DeployPose } from './deploy-wait.ts'
-import { bandArrivalAt, bandAscent, bandFlightHeight, startsAt, type Cue } from './playlist.ts'
+import { bandArrivalAt, bandAscent, bandFlightHeight, startsAt, visibleStart, type Cue } from './playlist.ts'
 import { moveTimes } from '../words.ts'
 import { colors, fonts, neonInk, toolLooks } from './looks.ts'
 import { bandCard, bandGauge, conductorMotion as cm, leadHat, thresholds, ticketBand, toolWords, waitIsRed, words } from '../words.ts'
@@ -1073,6 +1073,6 @@ export function cardPicture(yard: Yard, band: Band, c: BandCritter, mode: CardMo
 
 export function startOnCard(yard:Yard,now:number) {
   const own=yard.actors.find(a => a.kind==='this-chat')?.session
-  return own ? startsAt(yard.events ?? [],now).pending.get(own)?.[0] : undefined
+  return own ? visibleStart(startsAt(yard.events ?? [],now).pending.get(own),now) : undefined
 }
 

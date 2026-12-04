@@ -36,6 +36,8 @@ Fair warning: it is an alpha, and very much a work in progress. It was built by 
 
 ## Install
 
+It runs in Claude Code on Windows and macOS. Linux has not been tried. The latest version was tested with Claude Code 2.1.334, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories.
+
 **Terminal.** In Claude Code, enter `/plugin install oh-my-clawd --marketplace oh-my-clawd/oh-my-clawd`, type `y`, then choose an installation scope.
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**. Click **Add marketplace**, enter `oh-my-clawd/oh-my-clawd`, then click **Add plugin**.
@@ -59,6 +61,14 @@ The plugin reads Git, Claude Code chat transcripts, the Claude desktop app’s s
 Where tickets are on, each chat gets a short set of working rules in its instructions until you run `/clawd tickets off`, unless that chat still has a guided step or a saved release command from the guide.
 
 In the plugin settings, turn **Motion** (`motion`) off for steady lights and still pictures of the current state.
+
+## Remove it
+
+**Terminal.** In Claude Code, enter `/plugin uninstall oh-my-clawd`.
+
+**Desktop app.** Click **+** next to the prompt box, then **Plugins**, then **Manage plugins**, and uninstall Oh My Clawd.
+
+Your tickets and the plugin's other local data stay in the `oh-my-clawd/` folder named above. Delete that folder if you want them gone too.
 
 ## Licence
 

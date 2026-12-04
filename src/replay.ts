@@ -168,6 +168,7 @@ export function replayTicketScene(move: TicketMove, start: number, now: number) 
     return { nextAt: pressed ? nextAt : pressAt, ...replayCardScene(yard, ticketScene(yard), clockAt(now, pressAt), pressed) }
   }
   const scene = ticketScene(yard, move === 'compact')
+  if (move === 'drive') scene.headers = []
   const previous = folding ? ticketScene(yard, move === 'full') : move === 'drive' ? ticketScene(replayYard(at, 'idea')) : undefined
   const clock: TicketClock = { ...clockAt(now, at), before: previous }
   const shown = move === 'helperOut' && now >= at + duration ? ticketScene(replayYard(at, 'idea')) : scene

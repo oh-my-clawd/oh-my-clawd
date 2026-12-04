@@ -849,7 +849,10 @@ export const register: Register = (on, options) => {
     } finally {
       endQuestion?.()
       try { if (writesGit) await gitWriteEnded($) } catch {}
-      await crewDid($, (crew, now) => callEnded(crew, id, now, done?.isError === true, done?.deny === undefined ? done?.result : undefined))
+      await crewDid($, (crew, now) => {
+        if (e.agentId === undefined && crew.context === undefined) void readUsage($, undefined)
+        return callEnded(crew, id, now, done?.isError === true, done?.deny === undefined ? done?.result : undefined)
+      })
       try { await finishCall($, e.tool, input, id, e.agentId, done?.isError === true, done === undefined || done.deny !== undefined, done?.result) } catch {}
       if (seen.family === 'agents') void readCrew($)
       if (changesRepo(e.tool)) void refresh($)

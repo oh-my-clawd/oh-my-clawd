@@ -15,7 +15,7 @@ import { critterArt, sceneBuilder } from './scene.ts'
 import { fitLabel, raceFeet, raceLettering, textAdvance } from './text-width.ts'
 import * as w from '../words.ts'
 import { chatLabel, riderAskSince, shortName } from '../decisions.ts'
-import { decisionForTicket, orchestratorName, ticketAttention } from '../tickets.ts'
+import { decisionForTicket, keptLiveTickets, orchestratorName, ticketAttention } from '../tickets.ts'
 import { pairClashes } from '../yard-branches.ts'
 import { fitCastName, heldOf, isOrchestrator, type Held } from '../names.ts'
 import { ticketLead } from '../ticket-workers.ts'
@@ -89,14 +89,8 @@ export function ticketLaneCount(yard: Yard): number {
 /** The board keeps the latest Live ticket in each row. Dropped tickets never take a place. */
 function shownTickets(yard: Yard): Ticket[] {
   const all = (yard.tickets?.list ?? []).filter(t => t.state !== 'dropped')
-  const known = new Set(yard.lanes.map(l => l.id))
-  const latestLive = new Map<string, Ticket>()
-  for (const t of all) {
-    if (t.stage !== 'live') continue
-    const lane = laneOf(t, known), previous = latestLive.get(lane)
-    if (previous === undefined || t.stageSince > previous.stageSince) latestLive.set(lane, t)
-  }
-  return all.filter(t => t.stage !== 'live' || latestLive.get(laneOf(t, known)) === t)
+  const kept = keptLiveTickets(all, yard.lanes)
+  return all.filter(t => t.stage !== 'live' || kept.has(t))
 }
 
 const isLive = (t: Ticket) => t.stage === 'live' && t.state === 'open'
@@ -464,6 +458,7 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
   const shown = folded ? new Set(stageCells.flatMap(cell => cell.slice(0,ticketsPerCell).map(t => t.id))) : fullCarsShown(yard, all, priority)
   const decision = new Map(yard.decisions.map(d => [d.id,d]))
   const fullBoard = !folded && stageWidth === undefined
+  const released = fullBoard ? Map.groupBy(yard.tickets.list.filter(t => t.stage === 'live' && t.state !== 'dropped'), t => laneOf(t,known)) : undefined
   const fixedBoard = fixed && fullBoard
   const gutterRows = fixedBoard ? (active.some(l => l.id === NO_LANE) ? rows : yard.lanes) : active
   const left = folded ? Math.min(108,width-TICKET_GRID_MIN+12) : ticketBoardLeft(gutterRows)
@@ -593,7 +588,9 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
           signalId:signal && 'signal:'+partId(signal.id), signalTitle:tooltip(signalTitle),
           answered:signal !== undefined && signal === answered, held:!!t.held, unsure:t.isUnsure ? UNSURE_MARK : '' }
         const box = { x, y:y-33, w:wCar, h:28 }
-        const data = { tag:'g', lane:ticketLanePartId(carLane.id), stage:col, paired, since:t.stageSince, home:left+8, trail:car.state === 'work' && car.trailWorking }
+        const peers = t.stage === 'live' && released?.get(row.id)?.filter(other => other !== t && other.stageSince === t.stageSince)
+        const data = { tag:'g', lane:ticketLanePartId(carLane.id), stage:col, paired, since:t.stageSince, home:left+8, trail:car.state === 'work' && car.trailWorking,
+          ...(peers && peers.length ? { releasePeers:peers.map(other => 'car:'+partId(other.id)).join(' ') } : {}) }
         parts.push({ id:carId, kind:'train', box, state:car.state, title:car.titleText, data },
           { id:'nameplate:'+carId, parent:carId, kind:'nameplate', box, data:{ tag:'rect', ...(siding ? {siding} : {}) } })
         if (car.signalId) {

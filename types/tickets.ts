@@ -57,6 +57,8 @@ export type Ticket = {
   tip?: string
   stage: TicketStage
   stageSince: number
+  /** Review time before a release gave several tickets the same Live time. */
+  reviewSince?: number
   state: TicketState
   /** The stage is a guess: the facts disagree. */
   isUnsure?: boolean

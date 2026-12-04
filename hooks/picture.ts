@@ -842,10 +842,26 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
     [...flight.barHidden], [...flight.barStill], flight.held.map(seat => [seat.rider, seat.ticket])])
   if (touch(ticketsTab,now)) ticketRails = undefined
   const current = new Map(yard.tickets?.list.map(ticket => [ticket.id, ticket]))
+  const prior=mounted.get(ticketsTab)
+  const previous=prior?.ticketScene
   // The car playlist may show older geometry. Its signals and workers use today's
   // observations and the independent replay clock, even during a roll or fold.
   const layout = (of: Yard) => {
     if (of.tickets === undefined) return board(of)
+    if (of !== yard && !folded && !sidePane) {
+      // Replaying today's workers and waits on yesterday's Review cell can choose
+      // different seats. A released pair must pull out of the picture actually shown.
+      const cohorts = new Set<string>()
+      const releasedPair = of.tickets.list.some(ticket => {
+        const latest = current.get(ticket.id)
+        if (ticket.stage !== 'review' || latest?.stage !== 'live') return false
+        const key = JSON.stringify([latest.lane,latest.stageSince])
+        if (cohorts.has(key)) return true
+        cohorts.add(key)
+        return false
+      })
+      if (releasedPair) return of === prior?.yard && previous?.width === slot && !previous.folded ? previous : board(of)
+    }
     const list = of.tickets.list.map(ticket => {
       const latest = current.get(ticket.id)
       const workers = replay.workers.get(ticket.id)
@@ -870,8 +886,6 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
   const moveKey = reissue ? layoutKey : JSON.stringify([layoutKey,ticketSelection])
   const key=JSON.stringify([layoutKey,ticketSelection,caption,flightKey])
   const change=captionChange(ticketsTab,yard,caption,now)
-  const prior=mounted.get(ticketsTab)
-  const previous=prior?.ticketScene
   const folding=now!==undefined && previous?.width===slot && prior?.yard.repo.name===yard.repo.name && !!previous.folded!==folded && !change.burst
   const foldAt = folding ? now : prior?.foldAt
   const foldBefore = folding ? previous : prior?.foldBefore
@@ -980,7 +994,7 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
           { ...c, race:{ ...c.race, titleY:undefined } }) }) }
       const previousCars = folding ? new Map(before?.lanes.flatMap(l => l.cars.map(c => [c.partId,c] as const))) : undefined
       const pictures = ticketWriter(drawing,clock,signal,caption,elapsed < captionLimits.fadeMs ? elapsed : false,true,
-        showCard ? carLane?.index : undefined, cell).pictures().map(({ lane,source,height,top,inset,folding: movingFold,fadingSeats }) => {
+        showCard ? carLane?.index : undefined, cell).pictures().map(({ lane,source,height,top,inset,foot,folding: movingFold,fadingSeats }) => {
         const slice = lane === undefined ? undefined : ticketLaneScene(scene,lane,inset)
         const buttonScene = fadingSeats && seatFade ? lane === undefined ? seatFade.buttons : ticketLaneScene(seatFade.buttons,lane,inset) : undefined
         let local: Scene & { buttonScene?: Scene; buttonCover?: Box } = slice ?? withSelection
@@ -1018,8 +1032,6 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
           [c.y-41] : c.race?.titleY === undefined ? []
           : [c.y+c.race.titleY+(c.race.titleY === raceCar.titleRaised ? ticketCard.raisedTitleEnd : ticketCard.titleEnd)-shift-railOffset]) : []
         const selectedBand = band && { ...band, strip:ends.length ? { top:band.top, end:Math.min(...ends) } : undefined }
-        const foot = lane === undefined ? scene.height-captionLimits.height :
-          lane === scene.lanes.at(-1)?.index ? scene.height-top-captionLimits.height : height
         let hoverScene = buttonScene ?? (movingFold ? local : slice ?? scene)
         // T400: on the list board every count is a Button that opens its list, so its "Also here" hint goes (P45).
         if (!folded) hoverScene = { ...hoverScene, parts:hoverScene.parts.filter(part => !part.id.startsWith('more:')) }

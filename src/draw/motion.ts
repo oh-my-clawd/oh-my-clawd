@@ -1,4 +1,5 @@
 import type { Part, Scene } from '../../types/scene.ts'
+import type { TicketScene } from '../layout/tickets.ts'
 import type { Actor } from '../../types/yard.ts'
 import { colors } from './looks.ts'
 import { metrics as m } from '../layout/metrics.ts'
@@ -11,6 +12,8 @@ import { helperPose } from './helper.ts'
 import { critterLife, isLeadHat, motionTimes, moveTimes, ticketSide } from '../words.ts'
 import type { CodexAction } from '../words.ts'
 import { codexPet } from './codex-pet.ts'
+
+type MotionScene = Scene & Partial<Pick<TicketScene, 'headers' | 'folded' | 'side'>>
 
 /**
  * DESIGN.md section 6, rule 4: one clock. Every loop begins at a negative
@@ -25,7 +28,7 @@ export type Clock = {
   now: number
   cue?: import('./playlist.ts').Cue
   /** The scene shown before the last change, and when that change came. */
-  before?: Scene
+  before?: MotionScene
   changedAt?: number
   /** No loops and no moves. */
   reduced?: boolean
@@ -49,6 +52,9 @@ export type Motion = {
   /** Car body and attached details share one resize beat, with separate transforms. */
   carWidths: Map<string, { hull: string; shift: (dx: number, dy?: number) => string }>
   laneShifts: Map<string, string>
+  laneHeights: Map<string, string>
+  releasingPair?: boolean
+  stackFade?: string
 }
 
 export { motionTimes }
@@ -90,6 +96,7 @@ function index(scene: Scene) {
 
 /** Where a moving part stands: a child that keeps its place when the part's look changes. */
 function anchor(part: Part, kids: Map<string, Part[]>) {
+  if (part.kind === 'lane') return part.box
   const children = kids.get(part.id) ?? []
   const child = part.kind === 'train' ? children.find(c => c.kind === 'nameplate')
     : part.kind === 'signal' ? children.find(c => c.data?.href === '#sig-head') : undefined
@@ -97,9 +104,9 @@ function anchor(part: Part, kids: Map<string, Part[]>) {
   return { x: box.x, y: box.y }
 }
 
-export function motion(scene: Scene, clock: Clock, actionAllowance = Infinity, poseLimit: number = motionTimes.moving): Motion {
+export function motion(scene: MotionScene, clock: Clock, actionAllowance = Infinity, poseLimit: number = motionTimes.moving): Motion {
   if (clock.riderSource && lifeFrozen()) clock = { ...clock, stillHelpers:true }
-  const out: Motion = { before: new Map(), inside: new Map(), after: new Map(), ghosts: [], actionSize: 0, front: new Set(), carWidths: new Map(), travel:new Map(), lettering:new Map(), laneShifts:new Map() }
+  const out: Motion = { before: new Map(), inside: new Map(), after: new Map(), ghosts: [], actionSize: 0, front: new Set(), carWidths: new Map(), travel:new Map(), lettering:new Map(), laneShifts:new Map(), laneHeights:new Map() }
   if (clock.reduced) return out
   const t = motionTimes, now = clock.now
   const put = (map: Map<string, string>, id: string, markup: string) => map.set(id, (map.get(id) ?? '') + markup)
@@ -262,6 +269,7 @@ export function motion(scene: Scene, clock: Clock, actionAllowance = Infinity, p
   if (!clock.before || elapsed < 0 || elapsed >= t.answer + t.roll + t.linger + t.fade + t.tidy + t.pop + t.hold) return out
   const c = changeOf(scene, clock.before)
   if (elapsed >= c.length) return out
+  out.releasingPair = c.departures.size > 0
   const under = (at: number, dur: number) => elapsed < at + dur
   const once = (at: number, dur: number, values: (string | number)[], spline?: string | string[], keys?: number[]) => {
     const timing = { dur: `${f((at + dur) / 1000)}s`, begin: moveBegin(elapsed), fill: 'freeze' }
@@ -281,6 +289,10 @@ export function motion(scene: Scene, clock: Clock, actionAllowance = Infinity, p
   const fade = (at: number, dur: number, from: number, to: number) => at === 0 && dur === t.fade
     ? plainFade(elapsed, from, to) : el('animate', { attributeName: 'opacity', ...once(at, dur, [from, to]) })
   const xy = (dx: number, dy: number) => `${f(dx)} ${f(dy)}`
+  if ((c.departures.size || c.headShifts.length) && under(0,t.fade)) out.stackFade = fade(0,t.fade,1,0)
+  if (under(c.rollAt,c.headDuration)) for (const { stage, dx } of c.headShifts) {
+    put(out.inside,'stage:'+stage,c.headDuration === t.roll ? slide(c.rollAt,xy(dx,0),'0 0') : tidy(c.rollAt,xy(dx,0)))
+  }
   // T112 (M4): a car whose new place is to its left never drives backwards. It pulls out forwards as it fades and comes in nose first behind it.
   const noseFirst = (at: number, dur: number, dx: number, dy: number) => {
     const run = moveTimes.noseRun, keys = [0, moveTimes.noseOut, moveTimes.noseIn, 1]
@@ -302,6 +314,16 @@ export function motion(scene: Scene, clock: Clock, actionAllowance = Infinity, p
   }
   // What leaves fades where it stood; a car that went live rides to its lane's ring first.
   if (under(0, t.fade)) for (const old of c.gone) out.ghosts.push({ id: old.id, fade: fade(0, t.fade, 1, 0) })
+  // Both Review seats pull forward together. Switch the survivor to its Live drawing
+  // at the handoff so the wider Live title never paints across its departing neighbour.
+  const handoff = (from:number,to:number) => el('animate', { attributeName:'opacity', values:`${from};${to}`, keyTimes:'0;1',
+    calcMode:'discrete', dur:`${t.fade/1000}s`, begin:moveBegin(elapsed), fill:'freeze' })
+  if (under(0,t.fade)) for (const [id, departure] of c.departures) {
+    const drive = el('animateTransform', { attributeName:'transform', type:'translate', ...once(0,t.fade,['0 0',xy(departure.dx,0)],EASE) })
+    out.ghosts.push({ id, fade:drive + (departure.to ? handoff(1,0) : fade(0,t.fade,1,0)) })
+    if (departure.to) put(out.inside,departure.to,handoff(0,1))
+    wheels(c.had.get(id)!,0,t.fade)
+  }
   // It rides across the cell, stays at the ring for `linger`, then fades into it.
   if (under(c.rollAt, t.roll + t.linger + t.fade)) {
     // The ride is one animation that lasts as long as the ghost does: the roll, then the same place held. A `freeze` that has already
@@ -316,13 +338,15 @@ export function motion(scene: Scene, clock: Clock, actionAllowance = Infinity, p
   if (under(c.rollAt, t.roll)) {
     // The roll, for a change of stage: relative to its lane, which keeps its place until the cars have stopped. A new car comes in from
     // the left edge of the first column, solid after 0.4 s. Whatever rolls is drawn last, so it covers what it passes.
-    for (const { part, dx, dy, isNew } of c.rolls) {
-      wheels(part,c.rollAt,t.roll)
+    for (const { part, dx, dy, isNew, release } of c.rolls) {
+      const start = release ? 0 : c.rollAt
+      wheels(part,start,c.rollAt+t.roll-start)
       // T96: in the side pane the next stage is below, so a car changing station also pulls out forwards and comes in nose first.
       const turns = part.data?.side === true && Math.abs(dy) >= ticketSide.rollThreshold
       put(out.inside, part.id, !isNew && (dx >= moveTimes.noseFirstAt || turns) ? noseFirst(c.rollAt, t.roll, dx, dy)
         : slide(c.rollAt, xy(dx, dy), '0 0') + (isNew ? fade(c.rollAt, t.fade, 0, 1) : ''))
-      out.front.add(part.id)
+      // These cars have their own clear lane once the Review pair has pulled away.
+      if (!release) out.front.add(part.id)
     }
   }
   // A neighbour rolls or fades out as the remaining car slides between its two widths.
@@ -361,7 +385,11 @@ export function motion(scene: Scene, clock: Clock, actionAllowance = Infinity, p
       put(out.inside, part.id, translate)
       if (part.kind === 'lane') out.laneShifts.set(part.id, translate)
     }
-    for (const { part, from, to } of c.heights) put(out.inside, part.id, el('animate', { attributeName: 'height', ...once(c.settleAt, t.tidy, [from, to], EASE) }))
+    for (const { part, from, to } of c.heights) {
+      const height = el('animate', { attributeName:'height', ...once(c.settleAt,t.tidy,[from,to],EASE) })
+      put(out.inside,part.id,height)
+      out.laneHeights.set(part.id,height)
+    }
     for (const { part, from, to } of c.rules) put(out.inside, part.id, el('animate', { attributeName: 'y2', ...once(c.settleAt, t.tidy, [from, to], EASE) }))
   }
   // What arrives fades in where it stands, and a Live ring's count changes once its car is there.
@@ -388,13 +416,14 @@ export function motion(scene: Scene, clock: Clock, actionAllowance = Infinity, p
 }
 
 /** What changed between two scenes, sorted into beats: cause before effect, one thing at a time (round 3, section 2). */
-function changeOf(scene: Scene, before: Scene) {
+function changeOf(scene: MotionScene, before: MotionScene) {
   const t = motionTimes, is = index(scene), was = index(before)
   const answered: Part[] = [], gone: Part[] = [], fresh: Part[] = [], counts: Part[] = []
   const swings: { part: Part; a: number; b: number; at: string }[] = []
   // `rolls` change stage (or arrive) and take the long roll; `shift` is how far its lane still stands from its new place.
   const lifts = new Map<string, { part: Part; shift: number }>()
-  const rolls: { part: Part; dx: number; dy: number; shift: number; isNew: boolean }[] = [], rides: { part: Part; dx: number; dy: number }[] = []
+  const rolls: { part: Part; dx: number; dy: number; shift: number; isNew: boolean; release?: boolean }[] = [], rides: { part: Part; dx: number; dy: number }[] = []
+  const departures = new Map<string,{ dx:number; to?:string }>()
   // `tidies` only change row (or follow their lane); heights and rules follow the lane's new size.
   const tidies: { part: Part; dx: number; dy: number; shift: number }[] = [], heights: { part: Part; from: number; to: number }[] = [], rules: { part: Part; from: number; to: number }[] = []
   const resizing: { part: Part; old: Part; mate: Part; shift:number }[] = []
@@ -407,6 +436,21 @@ function changeOf(scene: Scene, before: Scene) {
   }
   for (const part of scene.parts) {
     const old = was.byId.get(part.id)
+    if (part.kind === 'train' && typeof part.data?.releasePeers === 'string' && (!old || !sameCell(old,part))) {
+      const peers = part.data.releasePeers.split(' ').map(id => was.byId.get(id))
+        .filter((p): p is Part => !!p && p.data?.lane === part.data?.lane && !sameCell(p,part) && !is.byId.has(p.id))
+      // Older readings may lack Review times. A visible member can still carry the
+      // release to its destination if the chosen ticket has no old car of its own.
+      const origin = old ?? peers[0]
+      if (origin && peers.length) {
+        const dx = origin.box.x-part.box.x, shift = shiftOf(part)
+        const lead = dx < 0 ? Math.min(-dx,moveTimes.noseRun) : moveTimes.noseRun
+        for (const peer of peers) departures.set(peer.id,{ dx:lead })
+        departures.set(origin.id,{ dx:lead, to:part.id })
+        rolls.push({ part, dx:dx+lead, dy:origin.box.y-part.box.y-shift, shift, isNew:false, release:true })
+        continue
+      }
+    }
     if (movers(part) && old) {
       const from = anchor(old, was.kids), to = anchor(part, is.kids), dx = from.x - to.x, dy = from.y - to.y, shift = shiftOf(part)
       // A change of stage (column) is the long roll; a car that only changes its place in the same cell (a pair closing up) is a tidy.
@@ -436,7 +480,7 @@ function changeOf(scene: Scene, before: Scene) {
     if (turn && turned && turn[1] !== turned[1] && (part.data?.role === 'lever-arm' || part.data?.role === 'lever-knob')) swings.push({ part, a: Number(turned[1]), b: Number(turn[1]), at: turn[2] })
   }
   for (const old of before.parts) {
-    if (!movers(old) || is.byId.has(old.id)) continue
+    if (!movers(old) || is.byId.has(old.id) || departures.has(old.id)) continue
     // A car (and its rider) whose ticket is now in a lane's Live ring rides there; anything else just leaves.
     const ticket = /^(?:critter:)?car:(.+)$/.exec(old.id)?.[1]
     const ring = ticket === undefined ? undefined : scene.parts.find(p => p.kind === 'station' && String(p.data?.live ?? '').split(' ').includes(ticket))
@@ -455,11 +499,16 @@ function changeOf(scene: Scene, before: Scene) {
     if (own) own.shift = shift
     else tidies.push({ part, dx: 0, dy: 0, shift })
   }
-  const rollAt = Math.max(answered.length + swings.length > 0 ? t.answer : 0, gone.length > 0 ? t.fade : 0)
+  const rollAt = Math.max(answered.length + swings.length > 0 ? t.answer : 0, gone.length || departures.size ? t.fade : 0)
   const rolling = new Set([...rolls, ...rides].map(move => move.part.id))
   const reflows = resizing.map(move => rolling.has(move.mate.id)
     ? { ...move, at:rollAt, dur:t.roll } : { ...move, at:0, dur:t.fade })
   const isLong = rolls.length + rides.length > 0
+  const headDuration = isLong ? t.roll : t.tidy
+  const headShifts = scene.folded || scene.side || before.folded || before.side ? [] : (scene.headers ?? []).flatMap(head => {
+    const old = before.headers?.find(h => h.stage === head.stage)
+    return old && old.x !== head.x ? [{ stage:head.stage, dx:old.x-head.x }] : []
+  })
   const rollEnd = rollAt + (isLong ? t.roll : 0)
   // The lanes settle once the cars have stopped, whatever the change of height, spacing included (0.9.5): one 0.4 s beat for every lane.
   // Where something arrives, or a lane needs more room, they settle as the roll starts instead, so the newcomer has a place to come to.
@@ -475,8 +524,8 @@ function changeOf(scene: Scene, before: Scene) {
     ...reflows.map(move => move.at + move.dur))
   const later = fresh.filter(p => typeof p.data?.paired !== 'boolean')
   const arrive = later.some(p => p.kind !== 'line') ? t.fade : later.length > 0 ? t.lineFade : counts.length > 0 && arriveAt > 0 ? t.pop : 0
-  const length = Math.max(fresh.length > later.length ? t.fade : 0, arriveAt + arrive + (isLong ? t.hold : 0))
-  return { answered, swings, gone, rides, rolls, reflows, tidies, heights, rules, fresh, counts, had: new Set(before.parts.map(p => p.id)), rollAt, settleAt, closeAt, arriveAt, length }
+  const length = Math.max(headShifts.length ? rollAt+headDuration : 0, fresh.length > later.length ? t.fade : 0, arriveAt + arrive + (isLong ? t.hold : 0))
+  return { answered, swings, gone, rides, rolls, reflows, tidies, heights, rules, fresh, counts, departures, had:was.byId, rollAt, settleAt, closeAt, arriveAt, headShifts, headDuration, length }
 }
 
 /** How long the change from `before` to `scene` plays, in ms, its hold included: the next change waits this long. */

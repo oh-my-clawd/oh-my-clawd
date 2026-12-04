@@ -180,7 +180,7 @@ function laneRelease(tags: ReturnType<typeof releaseTagsFor>, lane: string | und
   return { at: first }
 }
 
-function applyGitStage(ticket: Ticket, input: TicketInputs, link?: LinkFact, pause?: Pause): void {
+function applyGitStage(ticket: Ticket, input: TicketInputs, link?: LinkFact, pause?: Pause, releases = true): void {
   if (pause?.stage !== undefined) {
     Object.assign(ticket, pause.stage)
     return
@@ -191,7 +191,7 @@ function applyGitStage(ticket: Ticket, input: TicketInputs, link?: LinkFact, pau
   const usableTip = git?.sha !== undefined && !input.ticketHistory?.reverted?.has(git.sha)
   if (git?.state === 'gone' && link?.wasAhead === false) delete ticket.tip
   else if (usableTip && git !== undefined && git.state !== 'fresh') {
-    const tag = laneRelease(releaseTagsFor(git.sha!, input.ticketHistory, input.tagged), ticket.lane)
+    const tag = releases ? laneRelease(releaseTagsFor(git.sha!, input.ticketHistory, input.tagged), ticket.lane) : undefined
     // Older pauses have no snapshot. A dated release can establish the stage
     // at the pause even when a deleted branch no longer supplies its own date.
     if (tag && (pause === undefined || (tag.at !== undefined && tag.at <= pause.at))) {
@@ -209,7 +209,7 @@ function applyGitStage(ticket: Ticket, input: TicketInputs, link?: LinkFact, pau
   if (git?.state !== 'open' && pause === undefined) {
     let named: GitStage | undefined
     for (const commit of input.ticketHistory?.commits.get(ticket.id) ?? []) {
-      const release = laneRelease(input.ticketHistory?.tagged.get(commit.sha), ticket.lane)
+      const release = releases ? laneRelease(input.ticketHistory?.tagged.get(commit.sha), ticket.lane) : undefined
       const stage = release ? 'live' : commit.releaseOnly ? undefined : commit.onTrunk ? 'review' : commit.onBranch && ticket.branch === undefined ? 'building' : undefined
       if (stage === undefined) continue
       const at = release?.at ?? commit.at
@@ -369,11 +369,21 @@ export function ticketsOf(input: TicketInputs): Tickets {
     const waiting = open.filter(one => decisionForTicket(one, ticket.id, work))
     for (const one of waiting) if (one.ticket === ticket.id && one.asks === 'mock-up') mine.push({ at: one.since, stage: 'mock-up' })
     // The newest fact wins; a step back is allowed and shown (no order check).
-    const newest = mine.map((fact, at) => ({ fact, at })).sort((a, b) => a.fact.at - b.fact.at || a.at - b.at).at(-1)!.fact
+    mine.sort((a, b) => a.at - b.at)
+    const newest = mine.at(-1)!
     ticket.stage = newest.stage
     ticket.stageSince = newest.at
 
     applyGitStage(ticket, input, links.get(ticket.id), pauses.get(ticket.id))
+    if (ticket.stage === 'live') {
+      // Reconstruct the same Review fact on a cold reading, including a named trunk commit.
+      const prior = mine.findLast(fact => fact.stage !== 'live')
+      if (prior) {
+        const untagged = { ...ticket, stage:prior.stage, stageSince:prior.at }
+        applyGitStage(untagged, input, links.get(ticket.id), pauses.get(ticket.id), false)
+        if (untagged.stage === 'review') ticket.reviewSince = untagged.stageSince
+      }
+    }
 
     if (ticket.state === 'open') {
       const first = waiting.sort((a, b) => a.since - b.since)[0]
@@ -537,9 +547,8 @@ function ticketWait(ticket: Ticket, open: readonly Decision[]): string | undefin
   return ticket.waitsOn?.decision ?? open.find(one => one.ticket === ticket.id)?.id
 }
 
-/** The Tickets picture keeps the greatest stageSince in each lane, using board order for ties. */
-export function sweepTickets(ctx: SweepContext): SweepCandidate[] {
-  const { tickets: { list }, lanes } = ctx
+/** A shared release keeps the most recent Review car, with the cell's numeric ID tie-break. */
+export function keptLiveTickets(list: readonly Ticket[], lanes: readonly { id:string }[]): Set<Ticket> {
   const known = new Set(lanes.map(one => one.id))
   const laneOf = (one: Ticket) => one.lane !== undefined && known.has(one.lane) ? one.lane : undefined
   const latest = new Map<string | undefined, Ticket>()
@@ -547,8 +556,22 @@ export function sweepTickets(ctx: SweepContext): SweepCandidate[] {
     if (one.stage !== 'live' || one.state === 'dropped') continue
     const lane = laneOf(one)
     const previous = latest.get(lane)
-    if (previous === undefined || one.stageSince > previous.stageSince) latest.set(lane, one)
+    if (!previous || compareLive(one,previous) < 0) latest.set(lane, one)
   }
+  return new Set(latest.values())
+}
+
+function compareLive(a:Ticket, b:Ticket): number {
+  return b.stageSince - a.stageSince ||
+    Number(b.reviewSince !== undefined) - Number(a.reviewSince !== undefined) ||
+    Number(a.state !== 'open') - Number(b.state !== 'open') ||
+    (b.reviewSince ?? b.addedAt) - (a.reviewSince ?? a.addedAt) ||
+    Number(a.id.slice(1)) - Number(b.id.slice(1))
+}
+
+export function sweepTickets(ctx: SweepContext): SweepCandidate[] {
+  const { tickets: { list }, lanes } = ctx
+  const latest = keptLiveTickets(list, lanes)
   const activity = new Map<string, number>()
   const note = (id: string, at: number) => activity.set(id, Math.max(at, activity.get(id) ?? -Infinity))
   for (const event of ctx.events) note(event.id, event.at)
@@ -562,7 +585,7 @@ export function sweepTickets(ctx: SweepContext): SweepCandidate[] {
     const { id, title, lane, addedAt } = one
     const row = { id, title, ...(lane === undefined ? {} : { lane }), addedAt }
     if (one.state === 'dropped') return [{ ...row, kind: 'dropped', reason: ticketSweep.droppedReason }]
-    if (one.stage === 'live' && latest.get(laneOf(one)) !== one) return [{ ...row, kind: 'older-live', reason: ticketSweep.olderLiveReason }]
+    if (one.stage === 'live' && !latest.has(one)) return [{ ...row, kind: 'older-live', reason: ticketSweep.olderLiveReason }]
     const branch = missingBranch(one, ctx.branches)
     if (branch !== undefined && !ctx.merged?.has(id)) return [{ ...row, kind: 'gone-branch', reason: ticketSweep.goneBranchReason(branch) }]
     if (one.stage === 'idea' && (activity.get(id) ?? addedAt) <= cutoff) return [{ ...row, kind: 'stale-idea', reason: ticketSweep.staleIdeaReason }]

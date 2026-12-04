@@ -282,6 +282,7 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
     return `<g><animateTransform attributeName="transform" type="translate" from="0 ${slide.from - slide.to}" to="0 0" dur="${ticketCard.railSlideMs / 1000}s" begin="${moveBegin(elapsed)}" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="${ticketCard.railEaseOut}"/>${ink}</g>`
   }
   const motionInk = clock?.before && !foldChanged && !clock.cue?.reduced ? motion(scene,clock) : undefined
+  let departingStacks = motionInk?.stackFade ? clock?.before : undefined
   const merge = <T,>(target:Map<string,T>, source:Map<string,T>) => {
     for (const [id,ink] of source) target.set(id,ink)
   }
@@ -292,6 +293,9 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
     merge(motionInk.lettering,other.lettering)
     merge(motionInk.carWidths,other.carWidths)
     merge(motionInk.laneShifts,other.laneShifts)
+    merge(motionInk.laneHeights,other.laneHeights)
+    if (other.releasingPair) motionInk.releasingPair = true
+    if (other.stackFade) { motionInk.stackFade = other.stackFade; departingStacks = before }
     for (const id of other.front) motionInk.front.add(id)
     for (const ghost of other.ghosts) if (!motionInk.ghosts.some(g => g.id === ghost.id)) motionInk.ghosts.push(ghost)
   }
@@ -305,7 +309,7 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
   const arriving = seatFade ? new Set(cars.filter(car => !oldSeats.some(old => old.partId === car.partId)).map(car => car.partId)) : undefined
   const leaving = oldSeats.filter(car => !cars.some(next => next.partId === car.partId))
   const smallCars = scene.parts.filter(part => part.id.startsWith('fold-car:'))
-  const oldSmallCars = seatFade?.before.parts.filter(part => part.id.startsWith('fold-car:')) ?? []
+  const oldSmallCars = (seatFade?.before ?? departingStacks)?.parts.filter(part => part.id.startsWith('fold-car:')) ?? []
   const seatArrives = seatFade ? plainFade(seatElapsed, 0, 1) : ''
   const seatLeaves = seatFade ? plainFade(seatElapsed, 1, 0) : ''
   const visits = new Map<TicketDrawing['lanes'][number]['cars'][number],{cue:Cue; oldHost?:typeof cars[number]; dispatch:boolean; cueEvent:PictureEvent}>()
@@ -348,11 +352,14 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
   const dimensions = (laneIndex?:number) => {
     const slice = laneIndex === undefined || scene.folded ? undefined : ticketSlice(scene,laneIndex)
     const { offset, height, first, last } = slice ?? { offset:0, height:scene.height, first:true, last:true }
-    const viewport = height + (last ? (clock?.viewportHeight ?? scene.height)-scene.height : 0)
+    const movingHeight = !scene.folded && motionInk?.laneHeights.size && before ? Math.max(before.height,scene.height) : scene.height
+    const viewport = height + (last ? (clock?.viewportHeight ?? movingHeight)-scene.height : 0)
     // Pad the mount to host rows while the visible slices meet at their original pixel boundaries.
     const inset = alignRows ? offset % paneRowPx : 0
     const pictureHeight = alignRows ? Math.ceil((viewport+inset)/paneRowPx)*paneRowPx : viewport
-    return { offset, height, first, last, viewport, inset, pictureHeight }
+    // Keep the opaque caption below the moving lanes until the mount shrinks.
+    const footHeight = motionInk?.releasingPair ? viewport : height
+    return { offset, height, first, last, viewport, inset, pictureHeight, footHeight }
   }
   const render = (laneIndex: number | undefined, glow: Glow, omitted: ReadonlySet<string>, showPoses: boolean, hold=false, riderLimit?:number, still=false) => {
     const moves = still ? undefined : motionInk
@@ -361,7 +368,7 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
     const writer = neonWriter(glow,true)
     const lanes = scene.lanes.filter(l => laneIndex === undefined || laneIndex === l.index)
     const whole = laneIndex === undefined || !!scene.folded
-    const { offset, height, first, last: lastSlice, viewport: viewportHeight, inset, pictureHeight } = dimensions(laneIndex)
+    const { offset, height, first, last: lastSlice, viewport: viewportHeight, inset, pictureHeight, footHeight } = dimensions(laneIndex)
     const hasFoot = lastSlice && !scene.noFoot, width = scene.width
     const boardHeight = height-(hasFoot ? captionLimits.height : 0)
     const glass = (h:number) => `<rect x="0" y="0" width="${width}" height="${h}" rx="0" fill="${colors.canvas}"/><rect width="${width}" height="${h}" fill="url(#dots)"/>`
@@ -386,7 +393,8 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
       // T96: a station's sign stands above it and moves with it.
       const sign = scene.side ? scene.headers.find(head => 'stage:'+head.stage === lane.id) : undefined
       if (sign) body += writer.stage(sign,sign.y!-offset)
-      body += `<rect x="${ticketLane.insetPx}" y="${top}" width="${width-2*ticketLane.insetPx}" height="${lane.height}" rx="${ticketLane.radiusPx}" fill="${colors.panel}" stroke="${colors.bandStroke}"/>`
+      const heightMove = !scene.folded && moves?.laneHeights.get(ticketLanePartId(lane.id))
+      body += `<rect x="${ticketLane.insetPx}" y="${top}" width="${width-2*ticketLane.insetPx}" height="${lane.height}" rx="${ticketLane.radiusPx}" fill="${colors.panel}" stroke="${colors.bandStroke}"` + (heightMove ? '>'+heightMove+'</rect>' : '/>')
       if (!scene.folded && lane.name.trim()) {
         const label = cardLane === undefined ? '' : `data-card-label="lane:${lane.index}" `
         body += `<rect ${label}x="18" y="${top+41}" width="14" height="14" rx="3" fill="${ink}" opacity=".14"/><rect ${label}x="21" y="${top+44}" width="8" height="8" rx="2" fill="${ink}"/>`
@@ -410,7 +418,8 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
     if (first) for (const head of scene.headers) {
       if (scene.side && scene.lanes.some(lane => lane.id === 'stage:'+head.stage)) continue
       const header = writer.stage(head,head.y ?? headerY)
-      body += folding ? '<g>'+foldShift(0,scene.folded ? -23 : 23)+header+'</g>' : header
+      const shift = folding ? foldShift(0,scene.folded ? -23 : 23) : moves?.inside.get('stage:'+head.stage)
+      body += shift ? '<g>'+shift+header+'</g>' : header
     }
     // The glass behind the native Full/Compact label; hooks/register.tsx puts its Button on the same row (1 when folded).
     const fullPill = first && !scene.side ? width-captionLimits.right-ticketFold.pillWidth : undefined
@@ -513,7 +522,7 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
       body += spansLanes ? ink : slideRail(a.lane, ink, still)
     }
     const fadingSeats = !still && seatFade
-    const visibleSmallCars = fadingSeats ? [...smallCars, ...oldSmallCars] : smallCars
+    const visibleSmallCars = fadingSeats || !still && departingStacks ? [...smallCars, ...oldSmallCars] : smallCars
     if (lanes.some(lane => visibleSmallCars.some(part => part.parent === ticketLanePartId(lane.id)))) {
       body += '<defs><g id="fold-car">'
         + '<path d="M4-14l18-5 8-14H86l14 10 18 5 7 3v3H110l-9-5-7 7H30l-9-7H6ZM0-25h22v3H0ZM109-9h17v3H109Z" fill="currentColor" fill-opacity=".85"/>'
@@ -540,24 +549,32 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
       }
       // F1: the chip takes the colour of the most urgent car it hides.
       const parent = ticketLanePartId(lane.id)
-      const chips = lane.chips.map((chip, index) => {
+      const paintChip = (chip:typeof lane.chips[number], index:number, count?:Part) => {
         const label = cardLane === undefined ? '' : `data-card-label="chip:${lane.index}:${index}" `
         let x = chip.x, y = chip.y-offset
-        const count = sidingCounts.find(part => part.parent === parent && part.data?.chip === index)
-        if (count && typeof count.data?.ticket === 'string') {
+        if (count?.data?.siding && typeof count.data.ticket === 'string') {
           const box = { ...count.box, y: count.box.y - offset + inset }
           const hit = carSpotBox(sidingCountSpot(count.data.ticket, count.id, box, cell, width), cell)
           x = hit.x + hit.w
           y = Math.min(Math.max(y, hit.y - inset + raceCar.chipHitRise), hit.y + hit.h - inset + raceCar.chipHitRise - raceCar.chipHitHeight)
         }
         return `<text ${label}x="${x}" y="${y}" text-anchor="end" font-size="${raceCar.chipSize}" fill="${chip.state ? neonInk[chip.state] : colors.muted}">${chip.text}</text>`
-      }).join('')
+      }
+      const chips = lane.chips.map((chip,i) => paintChip(chip,i,sidingCounts.find(p => p.parent === parent && p.data?.chip === i))).join('')
       const next = smallCars.filter(part => part.parent === parent)
       const paintSmallCar = ({box, state}: Part) => {
         const ink = state === 'stop' || state === 'wait' ? neonInk[state] : neonLaneColor(lane.index)
         return `<use href="#fold-car" transform="translate(${+box.x.toFixed(3)} ${box.y+box.h-offset}) scale(${ticketSiding.scale})" color="${ink}"/>`
       }
       let siding = ''
+      if (moves?.stackFade && departingStacks) {
+        const counts = departingStacks.parts.filter(p => p.parent === parent && p.id.startsWith('more:'))
+        const old = departingStacks.lanes.find(l => l.id === lane.id)
+        const gone = (part:Part) => !scene.parts.some(p => p.id === part.id)
+        const stack = oldSmallCars.filter(p => p.parent === parent && gone(p)).map(paintSmallCar).join('') +
+          counts.map((p,i) => old && gone(p) ? paintChip(old.chips[i],i,p) : '').join('')
+        if (stack) seatInk += '<g opacity="0">'+moves.stackFade+stack+'</g>'
+      }
       if (fadingSeats) {
         const oldLane = fadingSeats.before.lanes.find(row => row.id === lane.id)
         const railDelta = (lane.railOffset ?? 0) - (oldLane?.railOffset ?? 0)
@@ -586,9 +603,9 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
       body += group
     }
     // T129: with no strip the Log pill's glass sits on the board's last row.
-    const pill = hasFoot ? drawTicketFoot(caption,width,height,!still && !!clock && !activeCue?.reduced && fadeCaption)
-      : lastSlice ? glassPill(width-captionLimits.right-captionLimits.pillWidth,height-captionLimits.pillHeight,captionLimits.pillWidth,logWords.tab) : ''
-    const foot = !still && pill && viewportHeight > height ? `<svg width="${width}" height="${height}">${pill}</svg>` : pill
+    const pill = hasFoot ? drawTicketFoot(caption,width,footHeight,!still && !!clock && !activeCue?.reduced && fadeCaption)
+      : lastSlice ? glassPill(width-captionLimits.right-captionLimits.pillWidth,footHeight-captionLimits.pillHeight,captionLimits.pillWidth,logWords.tab) : ''
+    const foot = !still && pill && viewportHeight > footHeight ? `<svg width="${width}" height="${footHeight}">${pill}</svg>` : pill
     const carOn = (id: string) => lanes.flatMap(lane => lane.cars).find(car => car.id === id)
     let heldRiders = '', crossing = ''
     if (flight && clock) {
@@ -619,8 +636,9 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
       transient ? (lane,glow,omitted,poses,hold,limit) => render(lane,glow,omitted,poses,hold,limit,true) : undefined)
     return pictures.map(({source,lane,still}) => {
       if (scene.folded) lane = undefined
-      const { offset, inset, pictureHeight } = dimensions(lane)
-      return { source, lane, inset, height:pictureHeight, top:offset-inset, folding:isFolding && !still, fadingSeats:!!seatFade && !still }
+      const { offset, inset, pictureHeight, footHeight, last } = dimensions(lane)
+      return { source, lane, inset, height:pictureHeight, top:offset-inset, foot:last ? inset+footHeight-captionLimits.height : pictureHeight,
+        folding:isFolding && !still, fadingSeats:!!seatFade && !still }
     })
   } }
 }

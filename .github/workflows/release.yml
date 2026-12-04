@@ -1,0 +1,17 @@
+# Makes the GitHub release for the version on main. Push any commit to this branch to run it.
+name: Release
+on:
+  push:
+    branches: [release]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          v=$(gh api "repos/$GH_REPO/contents/.claude-plugin/plugin.json?ref=main" --jq .content | base64 -d | jq -r .version)
+          gh release create "v$v" --target main --title "Oh My Clawd $v" --notes "An alpha of Oh My Clawd. To install it, follow the [README](https://github.com/$GH_REPO#install)."

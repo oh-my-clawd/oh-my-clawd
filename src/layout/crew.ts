@@ -9,7 +9,7 @@ import { heldOf, isOrchestrator, readableChatName } from '../names.ts'
 import { critterAction } from './scene.ts'
 import { bandOf, openWaits } from '../tickets.ts'
 import { isEmptyAgentBranch } from '../git/parse.ts'
-import { captionLimits, crewLimits, crewWide, crewWords as cw, ellipsis, leadHat, noDrift, paneRowPx, thresholds, waitIsRed, words } from '../words.ts'
+import { bandCard, captionLimits, crewLimits, crewWide, crewWords as cw, ellipsis, leadHat, noDrift, paneRowPx, thresholds, waitIsRed, words } from '../words.ts'
 import { textAdvance, textWidth } from './text-width.ts'
 
 type CrewActor = Omit<Actor, 'seenAt'> & { seenAt?: number; context?: ChatContext }
@@ -65,17 +65,23 @@ const isHere = (a: CrewActor, current?: Actor) => a.kind === 'this-chat' || a.id
 const isQuiet = (a: CrewActor, now: number, waiting: boolean) => !waiting && a.status !== 'waiting-on-you' &&
   (a.seenAt === undefined || now - a.seenAt > LAST_SEEN_MS)
 
-/** B12: this chat's direct children that Crew would show as working, newest first. */
-export function chatsAtWork(yard: Yard): Actor[] {
+/** B12: this chat's direct children that Crew would show as working, newest first. T460: a seated chat the band first drew idle
+ * at `heardIdle` stays seated as working for the band's pose hold from then, then has the helpers' happy done second. The hold runs
+ * from when the band heard it, not from the turn end, because other chats are heard only on the store poll. */
+export function chatsAtWork(yard: Yard, now = yard.at, heardIdle: ReadonlyMap<string, number> = new Map()): Actor[] {
   const current = yard.actors.find(a => a.kind === 'this-chat')
   const started = (yard.roster?.actors ?? yard.actors).filter(a => a.kind === 'chat' && a.parent !== undefined &&
     (a.parent === current?.id || current?.session !== undefined && a.parent === 'chat:' + current.session))
   if (!started.length) return started
   const waits = openWaits(yard.decisions)
   const activityAt = (a: Actor) => Math.max(a.doing?.since ?? 0, a.statusSince ?? a.seenAt ?? 0)
-  return started.filter(a => a.status === 'working' && !isQuiet(a,yard.at,false) &&
+  const hold = bandCard.poseHold.holdMs
+  const idleFor = (a: Actor) => a.status === 'idle' && heardIdle.has(a.id) ? now - heardIdle.get(a.id)! : Infinity
+  return started.filter(a => (a.status === 'working' || idleFor(a) < hold + bandCard.finishMs) && !isQuiet(a,yard.at,false) &&
     !waits.some(d => askedByActor(d,a) || current !== undefined && isHere(a,current) && askedByActor(d,current)))
     .sort((a,b) => activityAt(b)-activityAt(a))
+    .map(a => a.status === 'working' ? a : idleFor(a) < hold ? { ...a, status: 'working' as const }
+      : { ...a, status: 'done' as const, statusSince: heardIdle.get(a.id)! + hold, doing: undefined })
 }
 
 export function crewOf(yard: Yard, liveContext: ReadonlyMap<string, CrewContext> = new Map(),

@@ -1,6 +1,6 @@
 import type { BoxProps, ButtonProps, Register, RenderElement } from 'claude-code'
 import { readNoticeLines } from '../src/model.ts'
-import { ageAgo, answering, askLinkLabel, bandCard, bandColumns, clashCopy, decisionCard, hoverAlt, mod, paneRowPx, partyWords, reviewRowLabel, SNAP_SAID_MS, snapWords, ticket as ticketWords, ticketBand, ticketTab, yardSide } from '../src/words.ts'
+import { ageAgo, feedbackWords, answering, askLinkLabel, bandCard, bandColumns, clashCopy, decisionCard, hoverAlt, mod, paneRowPx, partyWords, reviewRowLabel, SNAP_SAID_MS, snapWords, ticket as ticketWords, ticketBand, ticketTab, yardSide } from '../src/words.ts'
 import { sideYardOneBranchRows, type YardPill } from '../src/layout/yardmap.ts'
 import { remarkOf } from '../src/snaps.ts'
 import { isGitWrite, movesHead } from '../src/untracked.ts'
@@ -16,7 +16,7 @@ import { bandVisibility } from './band-visibility.ts'
 import { backgroundHeard, callEnded, callStarted, classify, loopEnded, turnEnded, turnStarted } from '../src/events.ts'
 import { ASK_SCHEMA, CLOSE_SCHEMA } from '../src/decisions.ts'
 import { carSpotBox, CELL, clashSpots, menuOf, NBSP, nextWaiting, outcomeRows, pillButtonBox, rowsOf, spacesFor, spotsOf, ticketListSpots, ticketOf, ticketPlace, ticketRows, UNSEEN, viewOf } from '../src/answering.ts'
-import { bandNote, beat, changesRepo, checkStore, clearContextReading, closeAsk, compactState, compactTurn, contextForBand, crewDid, dropScratch, fileAsk, finishCall, gitWriteEnded, gitWriteStarted, holdPress, landingsForYard, liveYard, loggedTests, minute, partyOn, partyStart, partyStop, partyTick, noteSeen, noteShown, pendingPress, personWaits, pressCompact, readCrew, readUsage, refresh, repoForYard, snap, snapInboxNote, ticketBriefingNote, ticketCall, ticketCommand, ticketPromptNote, noteGitWrite, nudgeNotes, turnWatchStart, waitNudge, watchCall, switchOnFirst, ticketsSwitched, titled, undoPress } from './live.ts'
+import { bandNote, beat, changesRepo, checkStore, clearContextReading, closeAsk, compactState, compactTurn, contextForBand, crewDid, dropScratch, feedbackSaid, fileAsk, finishCall, gitWriteEnded, gitWriteStarted, holdPress, landingsForYard, liveYard, loggedTests, minute, partyOn, partyStart, partyStop, partyTick, noteSeen, noteShown, pendingPress, personWaits, pressCompact, readCrew, readUsage, refresh, repoForYard, snap, snapInboxNote, ticketBriefingNote, ticketCall, ticketCommand, ticketPromptNote, noteGitWrite, nudgeNotes, turnWatchStart, waitNudge, watchCall, switchOnFirst, ticketsSwitched, titled, undoPress } from './live.ts'
 import { BAND_ROWS, commandOf, HOLD_MS, isClosedAsk, type BandRow } from '../src/tickets.ts'
 import { isQuietPress } from '../src/quiet.ts'
 import { crewPaneFor, enterPane, foldedTicketsFor, hearCalls, hearMotion, logPaneFor, mayShareProjectSeats, motionClock, nextMotionWake, paneFor, paneTime, replayForTickets, slotWidth, ticketsPaneFor, watchMotion } from './picture.ts'
@@ -689,8 +689,9 @@ export const register: Register = (on, options) => {
     storePoll.start(tick => $.clock.every(storeCheckMs, tick), async () => {
       await checkStore($, true)
       if (active && opens) await updateTabs($, tabUpdates)
-      const yard = liveYard()
+      // T460: read the Yard after the clock, so a fresher one heard meanwhile is not replaced by an older one.
       const now = await pictureNow($)
+      const yard = liveYard()
       if (active && yard) hearMotion(yard, now)
     })
     minuteClock.start(tick => $.clock.every(minuteMs, tick), () => minute($))
@@ -754,6 +755,8 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'clawd' }, async ($, e) => {
     const replayed = await replayCommand($, replayState, e.args ?? '')
     if (replayed) return replayed
+    // T461: `/clawd feedback` prints links to the public issue forms.
+    if ((e.args ?? '').trim().toLowerCase() === feedbackWords.command) return { text: await feedbackSaid($) }
     // T392: `/clawd party` plays a made-up repository through the normal pane; a second one stops it. Ends when the show is over or the pane is hidden.
     if ((e.args ?? '').trim().toLowerCase() === partyWords.command) {
       if (partyOn()) { endParty($, partyClock); return { text: partyWords.off } }
@@ -837,7 +840,8 @@ export const register: Register = (on, options) => {
     const seen = classify(e.tool, input)
     await crewDid($, (crew, now) => callStarted(crew.testRuns === undefined ? { ...crew, testRuns: loggedTests(now) } : crew, id, e.agentId, seen, now, { tool: e.tool, input }))
     try { await watchCall($, e.tool, input, id, e.agentId) } catch {}
-    if (seen.family==='agents' || e.tool==='mcp__ccd_session__start_session') hearCalls(liveYard(),sharedLog(),await pictureNow($))
+    // T460: the Yard is read after the clock, as on the storePoll tick.
+    if (seen.family==='agents' || e.tool==='mcp__ccd_session__start_session') { const now = await pictureNow($); hearCalls(liveYard(),sharedLog(),now) }
     if (seen.family === 'agents') void readCrew($)
     let done: Awaited<ReturnType<typeof next>> | undefined
     const writesGit = movesHead(e.tool, input)

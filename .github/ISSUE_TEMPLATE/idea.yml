@@ -1,0 +1,35 @@
+name: Idea
+description: Something the mod could do, or do better.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "**Screenshots of the pane show your repository and branch names: check them before you post.**"
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Mod version
+      description: "`/clawd feedback` fills this in."
+      placeholder: "0.12.74"
+  - type: input
+    id: app
+    attributes:
+      label: Claude Code version
+      description: The version the Claude app or the CLI runs.
+      placeholder: "2.1.335"
+  - type: input
+    id: surface
+    attributes:
+      label: Where you use it
+      placeholder: desktop, terminal, VS Code, mobile
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: windows, macos, linux

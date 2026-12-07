@@ -320,6 +320,8 @@ export type BandHistory = {
   moved?: CrewFeed & { at: number; from: Map<string, number>; hops: Map<string, HopFrame[]>; hopStarts: Map<string, number>; gone: Actor[];
     withoutHandover?: CrewFeed & { id: string } }
   crewLeavesAt?: number
+  /** T460: when this card first drew each seated started chat idle. */
+  heardIdle?: Map<string, number>
   crewHeld?: boolean
   returnsAt?: number
   /** Who waits for a reserved origin to clear before returning to the stage; a burst keeps them waiting. */

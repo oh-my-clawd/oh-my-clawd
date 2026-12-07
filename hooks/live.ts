@@ -16,7 +16,7 @@ import { agentsListed, dailyUses, forgetContext, newCrew, usageSeen, type Crew }
 import { BEAT_MS, DROP_MS, LAST_SEEN_MS, fileName, heartbeatOf, parseHeartbeat, repoKey, transcriptPath, type Heartbeat } from '../src/heartbeat.ts'
 import { JANITOR_LOG } from '../src/janitor.ts'
 import { linesForAppend, missingStoreFile, optionalText, reserveTicketId } from './store.ts'
-import { bandCard, closeIdPrefixLength, compactToast, crewLimits, firstStartWords,heartbeatTimerGraceMs, heartbeatWriteMs, hiddenStoreCheckMs, identityLimits, isCompactPoint, noDrift, partyWords, seenForMs, readWords, sessionsCheckMs, setupClaimTimeoutMs, setupWords, snapInboxLine, snapWords, storeCheckMs, thresholds, ticketBand, ticketBriefing, ticketIdsInRelease, ticketList, ticketPromptV2, ticketSaid, ticketSweep, ticketTold, ticketToolV2, ticketTyped, ticketUntracked, ticketVersionTag, ticketWaitNudge, toolSaid, trackWarnings, transcriptLimits, words } from '../src/words.ts'
+import { bandCard, closeIdPrefixLength, compactToast, crewLimits, feedbackWords, firstStartWords,heartbeatTimerGraceMs, heartbeatWriteMs, hiddenStoreCheckMs, identityLimits, isCompactPoint, noDrift, partyWords, seenForMs, readWords, sessionsCheckMs, setupClaimTimeoutMs, setupWords, snapInboxLine, snapWords, storeCheckMs, thresholds, ticketBand, ticketBriefing, ticketIdsInRelease, ticketList, ticketPromptV2, ticketSaid, ticketSweep, ticketTold, ticketToolV2, ticketTyped, ticketUntracked, ticketVersionTag, ticketWaitNudge, toolSaid, trackWarnings, transcriptLimits, words } from '../src/words.ts'
 import { untrackedBranch } from '../src/untracked.ts'
 import { freshWatch, hasOpenAsk, needsNudge, textLeavesWait, toolLeavesWait, toolWait, type TurnWatch } from '../src/waitnudge.ts'
 import { batchesOf, inboxOf, isDirectorChat, isModRepo, parseSeen, parseSnapMeta, SEEN_FILE, seenText, shortId, snapFiles, snapFolderName, unseenSnaps, versionOf, type Shown, type Snap, type SnapSource } from '../src/snaps.ts'
@@ -1324,8 +1324,7 @@ async function publish($: EngineInterface, isBeat = false, isEnd = false, expect
   if (held?.yard === undefined || repo === undefined) return 'blocked'
   const dir = await beatFolder($, repo)
   if (dir === undefined || !await stillHere($, repo)) return 'blocked'
-  versionRead ??= readText($, `${$.plugin.root.replace(/\\/g, '/')}/.claude-plugin/plugin.json`).then(versionOf)
-  const version = (await versionRead) ?? undefined
+  const version = (await modVersion($)) ?? undefined
   const now = await $.clock.now()
   if (generation !== heartbeatGeneration || (heartbeatEnded && !isEnd)) return
   heartbeatStartedAt ??= now
@@ -3618,6 +3617,20 @@ export async function minute($: EngineInterface): Promise<void> {
 let lastShown: Shown | undefined
 /** This build's version, read once from its plugin.json. */
 let versionRead: Promise<string | null> | undefined
+function modVersion($: EngineInterface): Promise<string | null> {
+  return versionRead ??= readText($, `${$.plugin.root.replace(/\\/g, '/')}/.claude-plugin/plugin.json`).then(versionOf)
+}
+
+/** T461: the feedback links, filled with what the engine tells; a fact it will not give is left out. */
+export async function feedbackSaid($: EngineInterface): Promise<string> {
+  const ask = async <T,>(read: () => Promise<T>): Promise<T | undefined> => { try { return await read() } catch { return undefined } }
+  const [version, app, surfaces, info] = await Promise.all([
+    ask(() => modVersion($)), ask(() => $.session.version()), ask(() => $.session.surfaces()), ask(() => $.session.info()),
+  ])
+  // A hosted session's platform is the server's, not the person's; the engine's 'unknown' tells nothing.
+  const os = info?.isHosted || info?.platform === 'unknown' ? undefined : info?.platform
+  return feedbackWords.said({ version: version ?? undefined, app: app?.version, surface: surfaces?.join(', '), os })
+}
 
 /** The render hook notes each picture it draws; a snap saves the last one exactly. */
 export function noteShown(shown: Shown): void {
@@ -3640,10 +3653,9 @@ export async function snap($: EngineInterface, source: SnapSource, remark: strin
     at = await $.clock.now()
     const inbox = await snapInbox($)
     if (inbox === undefined) return { isSaved: false, said: snapWords.noInbox, at }
-    versionRead ??= readText($, `${$.plugin.root.replace(/\\/g, '/')}/.claude-plugin/plugin.json`).then(versionOf)
     const repo = held === undefined ? null : held.read.ok ? held.read.root : held.cwd.replace(/\\/g, '/')
     const folder = `${inbox}/${snapFolderName(at, shortId())}`
-    const files = snapFiles({ at, source, remark, version: await versionRead, repo, session: session ?? null, shown: lastShown, yard: liveYard() })
+    const files = snapFiles({ at, source, remark, version: await modVersion($), repo, session: session ?? null, shown: lastShown, yard: liveYard() })
     for (const file of files) await $.fs.write(`${folder}/${file.name}`, file.text)
     return { isSaved: true, said: snapWords.saved(folder, lastShown !== undefined), at, folder }
   } catch {

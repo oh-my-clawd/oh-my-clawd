@@ -899,7 +899,8 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
   const presented = score.presented
   const cues = now === undefined || Array.isArray(preview) ? [] : drawnCues(now,c => !visitsRoof(c) || cars.some(car =>
     c.event.kind === 'live' && (car.id === c.ticket || c.ticket === undefined && car.laneName === c.event.name && car.stage === 'live') ||
-    car.id === c.ticket && (c.event.kind === 'newcomer' || hasRider(c.ticket) || c.move === 'hop' && hasRider(c.from))),
+    // T460: a newcomer is a started chat, which never rides a car (only helpers do), so it does not fly onto one.
+    car.id === c.ticket && c.event.kind !== 'newcomer' && (hasRider(c.ticket) || c.move === 'hop' && hasRider(c.from))),
   (event,{before,yard,events}) => {
     if (foldPlaying || !before || !ticketTransfer(event)) return false
     const prior = events.findLast(other => other.ticket === event.ticket && other.stage !== undefined && other.at < event.at)

@@ -429,16 +429,20 @@ export function bandPictures(yard: Yard, band: Exclude<Band,{ kind: 'off' }>, c:
   const helpers = ownHelpers(yard,clock.now)
   // Some engine lists omit a finished agent immediately. Give its previously
   // occupied slot the same report and happy second as an explicit done row.
-  if (mode === 'card' && previous?.mode === 'card' && clock.now - previous.at <= moveTimes.drawnAgo) {
+  const lastCard = mode === 'card' && previous?.mode === 'card' && clock.now - previous.at <= moveTimes.drawnAgo ? previous : undefined
+  if (lastCard) {
     const present = new Set(yard.actors.filter(a => a.kind === 'agent').map(a => a.id))
-    for (const a of previous.actors) {
+    for (const a of lastCard.actors) {
       if (a.kind !== 'agent' || a.codexPose !== undefined || present.has(a.id) || helpers.some(b => b.id === a.id)) continue
       const ended = a.status === 'done' ? a.statusSince ?? a.seenAt : clock.now
       if (clock.now - ended < bandCard.finishMs) helpers.push({...a,status:'done',statusSince:ended,doing:undefined})
     }
   }
   // B12: the crew is this chat's helpers and the chats it started. B10: in the calm band, with motion on and no question on its way, they play on the stage.
-  const crew = mode === 'card' ? [...helpers,...chatsAtWork(yard)] : helpers
+  // T460: a started chat this card drew keeps its seat a moment after its turn ends, counted from the draw that first heard it idle.
+  const heardIdle = new Map((yard.roster?.actors ?? yard.actors).flatMap(a => a.kind === 'chat' && a.status === 'idle' &&
+    lastCard?.actors.some(b => b.id === a.id) ? [[a.id, lastCard.heardIdle?.get(a.id) ?? clock.now] as const] : []))
+  const crew = mode === 'card' ? [...helpers,...chatsAtWork(yard,clock.now,heardIdle)] : helpers
   const calm = mode === 'card' && band.kind === 'calm'
   const lineupWidth = Math.max(1,Math.floor(width-bandCard.columnPx-bandCard.columnGap))
   const count = clock.eventCount
@@ -455,6 +459,7 @@ export function bandPictures(yard: Yard, band: Exclude<Band,{ kind: 'off' }>, c:
   const history = seatBand(clock.first ? undefined : previous, crew, mayPlay ? lineupWidth : undefined, mode,
     band.kind, poseForCard, clock.now, clock.motion && !burst, burst, send?.event.session)
   history.crewLeavesAt = crewLeavesAt
+  history.heardIdle = heardIdle
   history.crewHeld = clock.stay
   history.mountedAt = mountedAt
   const event = clock.cue?.event
@@ -507,7 +512,9 @@ export function bandPictures(yard: Yard, band: Exclude<Band,{ kind: 'off' }>, c:
   const due = (at: number | undefined, after = 0) => {
     if (at !== undefined && at + after > clock.now) nextAt = Math.min(nextAt ?? Infinity,at + after)
   }
-  for (const a of helpers) if (a.status === 'done') due(a.statusSince ?? a.seenAt,bandCard.finishMs)
+  for (const a of crew) if (a.status === 'done') due(a.statusSince ?? a.seenAt,bandCard.finishMs)
+  // T460: a chat seated through its hold wakes the card for its done second.
+  for (const [id,at] of heardIdle) if (crew.some(b => b.id === id && b.status === 'working')) due(at,bandCard.poseHold.holdMs)
   due(deploy?.nextAt)
   due(start?.at,bandCard.noteMs)
   if (crew.some(a => a.status === 'working')) due(crewLeavesAt)

@@ -214,6 +214,18 @@ export const partyWords = {
   tickets: ['One more round', 'Blow up the balloons', 'Feed the Clawds', 'Fix the thing', 'Draw a logo', 'Find the missing semicolon'],
 } as const
 
+/** T461: `/clawd feedback` prints links to the public issue forms (.github/ISSUE_TEMPLATE); the mod fetches and sends nothing. */
+export const feedbackWords = {
+  command: 'feedback',
+  repo: 'https://github.com/oh-my-clawd/oh-my-clawd',
+  /** `fields` fill a form's inputs by their ids; an unknown one is left out. */
+  said(fields: Readonly<Record<string, string | undefined>>): string {
+    const filled = Object.entries(fields).flatMap(([id, value]) => value ? [`&${id}=${encodeURIComponent(value)}`] : []).join('')
+    const link = (form: string) => `${this.repo}/issues/new?template=${form}.yml${filled}`
+    return `Something broke: ${link('bug')}\nIdea: ${link('idea')}\nScreenshots of the pane show your repository and branch names: check them before you post.`
+  },
+} as const
+
 export const replayWords = {
   command: 'replay',
   opened: 'Animation replay opened.',
@@ -1741,7 +1753,7 @@ export const ticketPaneRoom = (room?: number): number | undefined => room === un
 export const captionFits = (boardPx: number, paneRoom?: number): boolean => paneRoom === undefined || boardPx + captionLimits.height <= paneRoom
 /** T129: room a scrolling Log leaves at the right for the scroll bar, so its pills never sit under it. */
 export const logScrollGutterPx = 16
-export const RULES_VERSION = 8
+export const RULES_VERSION = 9
 export const rules = [
   'The lead plans and asks the person. Each lead owns one part. Review checks before a merge. Helpers do the building.',
   'Building goes to the cheapest helper that can do it. One piece of work, one ticket, one branch. Chats stay short.',
@@ -1749,6 +1761,7 @@ export const rules = [
   'Take a ticket before you change files (ticket take); a helper that edits works under one too, and every brief or start card names it. Every ticket sits in the lane that fits its work.',
   'A helper commits early on its branch and runs in the foreground where it can, so the board can show it.',
   'Anything waiting on the person goes on the board in the same turn, as a question card or an ask; the mod shows it.',
+  "An ask about a mock-up or other artifact puts its link in the ask's link field, so it opens from the ticket.",
   'Never set Building, Review or Live; git decides them.',
   'The mod never merges or releases; a press is an order to the orchestrator.',
   "Going live needs the person's Yes in the orchestrator's chat.",

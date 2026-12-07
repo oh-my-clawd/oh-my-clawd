@@ -78,6 +78,10 @@ The plugin settings:
 
 Your tickets and the plugin's other local data stay in the `oh-my-clawd/` folder named above. Delete that folder if you want them gone too.
 
+## Feedback
+
+Tell us what broke, or what you would like, in the [GitHub issues](https://github.com/oh-my-clawd/oh-my-clawd/issues). `/clawd feedback` gives you links to those forms with your versions filled in. Claude Code’s own `/feedback` goes to Anthropic, not to the makers of this plugin.
+
 ## Licence
 
 The code is source-available under the Functional Source License (FSL-1.1-MIT). Each release converts to MIT two years after publication. The Clawd critters, the Interlock look and the Oh My Clawd name are excluded from this licence. [Licence](LICENSE)

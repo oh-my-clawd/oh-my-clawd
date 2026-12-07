@@ -18,7 +18,7 @@ import { questionText, type Crew } from './events.ts'
 import { heartbeatActorId, type HeartAsk, type Heartbeat } from './heartbeat.ts'
 import { isQuietPress } from './quiet.ts'
 import { readableChatName } from './names.ts'
-import { clip, crewWords, mergeTitle, noDrift, productionAnswer, thresholds, told, ticketApproval, ticketBand, ticketTold, toolSaid, waitRedAt } from './words.ts'
+import { askNoLink, clip, crewWords, mergeTitle, noDrift, productionAnswer, thresholds, told, ticketApproval, ticketBand, ticketTold, toolSaid, waitRedAt } from './words.ts'
 
 /** Git can name an answer recipient who is not the asker. Other decisions
  * can identify the same chat by its local actor id or by its session. */
@@ -445,7 +445,8 @@ export const CLOSE_SCHEMA = {
 /** What the ask tool tells the model. */
 export function filedText(ask: Ask): string {
   // The words are in src/words.ts (toolSaid).
-  return ask.isProduction === true ? toolSaid.filedProduction(ask.id, ask.title, productionAnswer()) : toolSaid.filed(ask.id, ask.title, ask.options)
+  const filed = ask.isProduction === true ? toolSaid.filedProduction(ask.id, ask.title, productionAnswer()) : toolSaid.filed(ask.id, ask.title, ask.options)
+  return ask.asks === 'mock-up' && ask.link === undefined ? `${filed}\n${askNoLink}` : filed
 }
 
 // ---- Answers ---------------------------------------------------------------------

@@ -9,7 +9,7 @@ import { answerIs, waitStopAt } from './decisions.ts'
 import { deployGo, deployId, type DeployLandings } from './deploy.ts'
 import { bandArrivalAt, cueDecision, cueWaitKey, type Cue } from './draw/playlist.ts'
 import { metrics } from './layout/metrics.ts'
-import { bandCard, bandColumns, bandGauge, crewWords, deployLandedMs, deployTotalMs, deployWait, ellipsis, idleWarning, isBurst, moveTimes, paneRowPx, shortLabel, waitIsRed, ticketBand } from './words.ts'
+import { askLinkBand, bandCard, bandColumns, bandGauge, crewWords, deployLandedMs, deployTotalMs, deployWait, ellipsis, idleWarning, isBurst, moveTimes, paneRowPx, shortLabel, waitIsRed, ticketBand } from './words.ts'
 import { colors, neonInk } from './draw/looks.ts'
 
 export type BandMode = 'card' | 'compact' | 'compact-text' | 'narrow' | 'text'
@@ -214,20 +214,33 @@ export function bandRowFit(row: BandRow, room: number, gap: number, narrow: bool
     return squeezed.buttons.length ? squeezed : open
   }
   let fit = fitAt(space)
+  const answers = fit.buttons.length
+  const keeps = (other: typeof fit) => other.buttons[0]?.choice !== undefined && other.buttons.length === answers
+  // T462: the mock-up link's room comes out of the question's words, never out of the answers.
+  let link: string | undefined
+  let linkCost = 0
+  if (row.link !== undefined && !narrow) {
+    const cost = textPx(askLinkBand) + gap
+    const withMockup = fitAt(space - cost)
+    if (keeps(withMockup)) {
+      fit = withMockup
+      link = row.link
+      linkCost = cost
+    }
+  }
   let chatLink: BandChat | undefined
   const openCost = buttonPx(ticketBand.startOpen) + gap
   const undoCost = buttonPx(ticketBand.undo) + gap
   if (context?.full && chat?.session !== undefined && (holding !== undefined || (!opensOnly && !startCard))) {
-    const withLink = fitAt(space - openCost)
-    const keepsAnswers = withLink.buttons[0]?.choice !== undefined && withLink.buttons.length === fit.buttons.length
-    if (holding === undefined ? keepsAnswers : openCost + undoCost <= space) {
+    const withLink = fitAt(space - linkCost - openCost)
+    if (holding === undefined ? keeps(withLink) : openCost + undoCost <= space) {
       fit = withLink
       chatLink = chat
     }
   }
   const cost = holding !== undefined ? undoCost : fit.buttons.reduce((n,b) => n + buttonPx(b.label) + gap, 0)
     + (fit.moreText ? textPx(fit.moreText) + gap : 0)
-  return { ...fit, chat, chatLink, line: fitWords(holding ?? row.question, space - (narrow ? 0 : cost) - (chatLink ? openCost : 0)) }
+  return { ...fit, chat, chatLink, link, line: fitWords(holding ?? row.question, space - (narrow ? 0 : cost) - linkCost - (chatLink ? openCost : 0)) }
 }
 
 /** Keep the ordinary row. Give the guide's title priority over its optional chat link and trailing attribution. */

@@ -1,6 +1,6 @@
 import type { BoxProps, ButtonProps, Register, RenderElement } from 'claude-code'
 import { readNoticeLines } from '../src/model.ts'
-import { ageAgo, feedbackWords, answering, askLinkLabel, bandCard, bandColumns, clashCopy, decisionCard, hoverAlt, mod, paneRowPx, partyWords, reviewRowLabel, SNAP_SAID_MS, snapWords, ticket as ticketWords, ticketBand, ticketTab, yardSide } from '../src/words.ts'
+import { ageAgo, feedbackWords, answering, askLinkBand, askLinkLabel, bandCard, bandColumns, clashCopy, decisionCard, hoverAlt, mod, paneRowPx, partyWords, reviewRowLabel, SNAP_SAID_MS, snapWords, ticket as ticketWords, ticketBand, ticketTab, yardSide } from '../src/words.ts'
 import { sideYardOneBranchRows, type YardPill } from '../src/layout/yardmap.ts'
 import { remarkOf } from '../src/snaps.ts'
 import { isGitWrite, movesHead } from '../src/untracked.ts'
@@ -197,7 +197,7 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
       return next(e)
     }
     const ui = $.ui.resolve(e)
-    const { Box, Text, Button, Input } = ui
+    const { Box, Text, Button, Input, Link } = ui
     const common = repoForYard(yard)
     if (common !== lastCommon) {
       lastCommon = common
@@ -516,14 +516,19 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
       const press = pressFor(row)
       const asker = card ? frame?.askers.get(row.decision) : undefined
       const room = bodyWidth - (asker ? bandMeasures.asker.width+gap : 0) - (narrow && spacer ? spacer.width+gap : 0)
+      // T462: a terminal without OSC 8 prints a link's whole URL after its label, so it gets no link and keeps no room for one.
+      const asked = e.surface === 'terminal' ? { ...row, link: undefined } : row
       const fit = !press && yard.decisions.some(one => one.id === row.decision && one.setup)
-        ? guidedRowFit(row, room, gap, narrow, yard, full)
-        : bandRowFit(row,room,gap,narrow,press && holdingSaid(press),{ yard, full })
+        ? guidedRowFit(asked, room, gap, narrow, yard, full)
+        : bandRowFit(asked,room,gap,narrow,press && holdingSaid(press),{ yard, full })
       const chatLink = fit.chatLink
-      const buttons = press ? makeUndo(press.id) : fit.buttons.map((b,i) => <Button key={`band:${row.decision}:${b.choice ?? b.label}`} label={b.label}
+      const answers = press ? makeUndo(press.id) : fit.buttons.map((b,i) => <Button key={`band:${row.decision}:${b.choice ?? b.label}`} label={b.label}
         {...(i === 0 ? { variant:'primary' as const } : {})} onPress={() => (b.choice === undefined
           ? openBandChat($,fit.chat?.session,fit.chat?.location)
           : holdPress($,row.decision,b.choice,row.askedByName ?? bandCard.recipient,common)).catch(() => {})} />)
+      // T462: the link leads the answers, so a row without one keeps its tree. bandRowFit gives none when narrow or held.
+      const buttons = fit.link === undefined ? answers
+        : [<Text key={'mockup:'+row.decision} dimColor size="footnote"><Link href={fit.link} label={askLinkBand} /></Text>].concat(answers)
       const overflow = !press && fit.moreText ? <Text color={colors.text}>{fit.moreText}</Text> : null
       return <Box key={'row:'+row.decision} flexDirection="column">
         <Box flexDirection="row" gap={1} alignItems="center">{pic(asker)}

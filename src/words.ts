@@ -1158,6 +1158,10 @@ export const productionAnswer = (_chat?: string): string => 'Ask me there'
 export const reviewRowLabel = 'Open in the review ↗'
 /** T75: the link a mock-up ask carries, next to Details. */
 export const askLinkLabel = 'Open the mock-up ↗'
+/** T462: the same link in the band's question row. */
+export const askLinkBand = 'Mock-up ↗'
+/** T462: what the ask tool adds when a mock-up question carries no link. */
+export const askNoLink = 'This mock-up question has no link. Add the mock-up\'s https link, so the person can open it from the question.'
 
 /** Under the pane after a press on a clash's cross: the line, copied or there to select. */
 export const clashCopy = {

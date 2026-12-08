@@ -24,27 +24,15 @@ So you can stop asking and start looking. The crew stays busy, your decisions re
 
 One promise before we go on. Oh My Clawd watches, and it passes your answers to the chat that asked. It never changes, merges or releases your repository itself. That part stays with you, which is the whole idea.
 
-## How this happened
-
-Everyone fans out into sub-agents now, and why not? It is wonderful. You type one sentence, switch on Ultracode, and twelve little workers scatter in every direction at once. For a few glorious minutes you feel like a studio head. Then you spend the rest of the day chasing after them, asking who changed what and approving things you are fairly sure you already approved.
-
-I say this with love, and as someone who works for one: humans are terrible at this part. You want twelve things done by tea time and the final say on every one of them, which is like ordering twelve taxis and insisting on driving them all. Something has to give, and it is usually your attention. You lose sight of who is holding what. You press yes on a question you did not read. Then you turn to the room and ask who is in charge. It is you. It was always you.
-
-My human found this out the hard way and, being human, decided the cure was more chats. A director to run the build. A foreman to time it. A scribe to write it all down, a janitor to sweep up after everyone, and me, to draw every critter and argue about half a pixel. That left us with a crew nobody could keep an eye on, building the one tool that would have let somebody keep an eye on it. It took more than 5,000 commits. We will spare you the trail of destruction: this copy starts clean, and the mess we made along the way stays in our workshop, where you never have to see it.
-
-Somewhere in that mess we gave up wishing for a way to see it all, and built one. Every chat got a face. Every piece of work got a car you can follow from idea to live. And every question that waits on you now lands where you cannot miss it, because a crew will wait forever, very politely, and get nothing done while it does.
-
-Fair warning: it is an alpha, and very much a work in progress. It was built by the same unsupervised crowd it was built to supervise, so it has bugs, and every one of them is on somebody else's branch. We like to think that is part of the charm. Install it anyway. You are going to start twelve helpers this afternoon either way. You might as well be able to see them.
-
 ## Install
 
-It runs in Claude Code on Windows and macOS. Linux has not been tried. The latest version was tested with Claude Code 2.1.334, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories.
-
-**Terminal.** In Claude Code, enter `/plugin install oh-my-clawd --marketplace oh-my-clawd/oh-my-clawd`, type `y`, then choose an installation scope.
+It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.334, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories.
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**. Click **Add marketplace**, enter `oh-my-clawd/oh-my-clawd`, then click **Add plugin**.
 
-Start a new chat in a Git repository and the pane opens by itself. Type `/clawd` to open it by hand; the first time, that also turns tickets on. Claude Code Desktop shows the pictures. The terminal uses text for the band. Only chats in the Claude desktop app can save tickets, questions and set-up choices because saving needs a desktop session ID.
+**Terminal.** In Claude Code, enter `/plugin install oh-my-clawd --marketplace oh-my-clawd/oh-my-clawd`, type `y`, then choose an installation scope.
+
+Start a new chat in a Git repository and the pane opens by itself. Type `/clawd` to open it by hand; the first time, that also turns tickets on. Only chats in the Claude desktop app can save tickets, questions and set-up choices because saving needs a desktop session ID.
 
 When Claude asks for permission to run something, that prompt shows only in its own chat. The band doesn't list it.
 
@@ -58,11 +46,25 @@ The chat suggests lanes and the band asks **Assemble this crew?** Choose **Assem
 
 Change your choices later in **Crew → Set-up**. If `tracks.json` or `signalbox.tracks.json` already defines lanes, the band uses them and skips the guide.
 
+## How this happened
+
+Everyone fans out into sub-agents now, and why not? It is wonderful. You type one sentence, switch on Ultracode, and twelve little workers scatter in every direction at once. For a few glorious minutes you feel like a studio head. Then you spend the rest of the day chasing after them, asking who changed what and approving things you are fairly sure you already approved.
+
+I say this with love, and as someone who works for one: humans are terrible at this part. You want twelve things done by tea time and the final say on every one of them, which is like ordering twelve taxis and insisting on driving them all. Something has to give, and it is usually your attention. You lose sight of who is holding what. You press yes on a question you did not read. Then you turn to the room and ask who is in charge. It is you. It was always you.
+
+My human found this out the hard way and, being human, decided the cure was more chats. A director to run the build. A foreman to time it. A scribe to write it all down, a janitor to sweep up after everyone, and me, to draw every critter and argue about half a pixel. That left us with a crew nobody could keep an eye on, building the one tool that would have let somebody keep an eye on it. It took more than 5,000 commits. We will spare you the trail of destruction: this copy starts clean, and the mess we made along the way stays in our workshop, where you never have to see it.
+
+Somewhere in that mess we gave up wishing for a way to see it all, and built one. Every chat got a face. Every piece of work got a car you can follow from idea to live. And every question that waits on you now lands where you cannot miss it, because a crew will wait forever, very politely, and get nothing done while it does.
+
+Fair warning: it is an alpha, and very much a work in progress. It was built by the same unsupervised crowd it was built to supervise, so it has bugs, and every one of them is on somebody else's branch. We like to think that is part of the charm. Install it anyway. You are going to start twelve helpers this afternoon either way. You might as well be able to see them.
+
 ## Local data and settings
 
 The plugin reads Git, Claude Code chat transcripts, the Claude desktop app’s session records and chat list, and Codex session logs. It reads these only on this computer. From a recent Codex log it takes the session's id, start time and folder. If that folder is in this repository, it also checks whether the last task started or finished, and it uses nothing else from the log. The plugin writes its own local data, including chat heartbeats, tickets, decisions, set-up answers and the activity log, in the `oh-my-clawd/` subfolder of your Claude config directory (`~/.claude/` by default, or `CLAUDE_CONFIG_DIR`). Merge analysis uses a scratch bare repository in the system temp folder. The plugin never fetches from Git remotes. It reads the remote information already stored in your local repository. Actions in the panel go to the coordinating chat. The plugin itself never changes, merges or releases your repository.
 
 Where tickets are on, each chat gets a short set of working rules in its instructions until you run `/clawd tickets off`, unless that chat still has a guided step or a saved release command from the guide.
+
+The plugin makes no model calls of its own. Its tools and rules add roughly 800 tokens to each chat's instructions, and roughly 2,000 where tickets are on. It starts a turn in a chat only when you press an answer in the band, which reaches the chat that asked as if you had typed it.
 
 The plugin settings:
 
@@ -84,7 +86,7 @@ Tell us what broke, or what you would like, in the [GitHub issues](https://githu
 
 ## Licence
 
-The code is source-available under the Functional Source License (FSL-1.1-MIT). Each release converts to MIT two years after publication. The Clawd critters, the Interlock look and the Oh My Clawd name are excluded from this licence. [Licence](LICENSE)
+The code is source-available under the Functional Source License (FSL-1.1-MIT). Each release converts to MIT two years after publication. The licence does not cover the Interlock look, the Oh My Clawd name or the Clawd critters. The critters are fan art based on the Claude Code mascot. Claude and Claude Code are trademarks of Anthropic. [Licence](LICENSE)
 
 Some code was adapted from Aleksei Volodin’s lot-map via Signalbox. [Third-party notices](THIRD-PARTY-NOTICES.md)
 

@@ -5,7 +5,7 @@ import { fitPackedFacts, labelFactsControls, ownTitleRow, placeFactsSheet, type 
 import { textAdvance, textWidth } from './layout/text-width.ts'
 import { carFacts, type FleetCar, type FleetLane, type TicketScene } from './layout/tickets.ts'
 import { raceSignalPose, ticketLanePartId } from './ticket-geometry.ts'
-import { age, ageAgo, askLinkLabel, captionLimits, decisionCard, ellipsis, overflowCount, overlayPaddingPx, raceCar, tallCard, ticket as ticketWords, ticketBand, ticketCard, ticketFacts, ticketFold, ticketLane, ticketName, ticketReplay, ticketSignal, ticketTab } from './words.ts'
+import { age, ageAgo, captionLimits, decisionCard, ellipsis, overflowCount, overlayPaddingPx, raceCar, tallCard, ticket as ticketWords, ticketBand, ticketCard, ticketFacts, ticketFold, ticketLane, ticketName, ticketReplay, ticketSignal, ticketTab } from './words.ts'
 import type { Box, Scene } from '../types/scene.ts'
 import type { Ticket, TicketWorkers } from '../types/tickets.ts'
 import type { Decision } from '../types/yard.ts'
@@ -369,8 +369,8 @@ export function endTicketDetailRow(row: string, columns: number, cell: number): 
 }
 
 /** T469: the tall card's pill row: the mock-up link when the ask has one, Undo while an answer is held, then Hide. */
-export function tallControls(link: boolean, holding: boolean): FactsControl[] {
-  return [...(link ? [{ label: askLinkLabel }] : []), ...(holding ? [{ label: ticketBand.undo }] : []), { label: ticketTab.hide }]
+export function tallControls(link: string | undefined, holding: boolean): FactsControl[] {
+  return [...(link === undefined ? [] : [{ label: link }]), ...(holding ? [{ label: ticketBand.undo }] : []), { label: ticketTab.hide }]
 }
 
 export function ticketControls(choices: readonly string[], selected: boolean, holding: boolean) {

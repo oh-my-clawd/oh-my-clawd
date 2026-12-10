@@ -22,6 +22,7 @@ export const thresholds = {
   unclearDeliveryTries: 3, // Stop after this many tries when the last handoff stayed unclear.
   gitReadTimeoutMs: 8_000,
   refreshStuckMs: 30_000, // T214: a git refresh still pending by now is left behind.
+  scratchKeepMs: 7 * 24 * 60 * 60 * 1000, // T480: a chat's scratch git folder in the temp folder older than this is swept away.
 
 } as const
 
@@ -562,7 +563,7 @@ export const bandCard = {
   textRowPx: 20, buttonHeightPx: 28, // Desktop layout at 100 % (P31 and P32).
   headAirPx: 8, // The full band's header row is this much taller than a question row, so Compact keeps 4 px clear of the first row's buttons (0.10.2).
   spacerWidth: 1, spacerAlt: 'Button row spacing',
-  sizeFile: 'band-compact.json', chatOpenMs: 5000,
+  sizeFile: 'band-compact.json', chatOpenMs: 5000, linkOpenMs: 5000,
   chatLink: (session: string) => `claude://claude.ai/epitaxy/${encodeURIComponent(session)}`,
   poseHold: { holdMs: 2000, waiting: 3 },
   // T109 (B9, B10): four seats under the critter (the last gives way to "+N"), each with its 12 px tool tile; on the calm stage the same critters stand 64 px apart, five at most.
@@ -1161,10 +1162,9 @@ export const productionAnswer = (_chat?: string): string => 'Ask me there'
 
 /** Backlog 17: the ticket's link to the decision's row on the project's review page, its own muted last line. */
 export const reviewRowLabel = 'Open in the review ↗'
-/** T75: the link a mock-up ask carries, next to Details. */
-export const askLinkLabel = 'Open the mock-up ↗'
-/** T462: the same link in the band's question row. */
-export const askLinkBand = 'Mock-up ↗'
+/** T75, T462, T477: the label of an ask's link, on the card or in the band's question row. Only a mock-up ask's link is a mock-up; an ask with no kind is not. */
+export const askLink = (asks: string | undefined, place: 'band' | 'card'): string =>
+  asks === 'mock-up' ? (place === 'band' ? 'Mock-up ↗' : 'Open the mock-up ↗') : (place === 'band' ? 'Link ↗' : 'Open the link ↗')
 /** T462: what the ask tool adds when a mock-up question carries no link. */
 export const askNoLink = 'This mock-up question has no link. Add the mock-up\'s https link, so the person can open it from the question.'
 
@@ -1765,7 +1765,7 @@ export const ticketPaneRoom = (room?: number): number | undefined => room === un
 export const captionFits = (boardPx: number, paneRoom?: number): boolean => paneRoom === undefined || boardPx + captionLimits.height <= paneRoom
 /** T129: room a scrolling Log leaves at the right for the scroll bar, so its pills never sit under it. */
 export const logScrollGutterPx = 16
-export const RULES_VERSION = 10
+export const RULES_VERSION = 11
 export const rules = [
   'The lead plans and asks the person. Each lead owns one part. Review checks before a merge. Helpers do the building.',
   'Building goes to the cheapest helper that can do it. One piece of work, one ticket, one branch. Chats stay short.',
@@ -1779,7 +1779,7 @@ export const rules = [
   'The mod never merges or releases; a press is an order to the orchestrator.',
   "Going live needs the person's Yes in the orchestrator's chat.",
   'A clean-up never deletes through a link: unlink junctions before removing a worktree.',
-  'Never end on silence: if nothing is moving and nothing waits on the person, start the next ticket or ask them one question.',
+  'Never end on silence: if nothing is moving and nothing waits on the person, ask them one question about what comes next; start another ticket only if they already approved it.',
   'By default, message another chat only to hand over work or ask; status goes on the board or in notes. Batch it, and send work straight to whoever does it next.',
   "Don't wake a big idle chat for a small thing; a timer checks in code and wakes a chat only when something changed.",
   "The scribe keeps the paper trail: a small, fresh chat on a cheap model, woken by commits, merges, ticket moves and closed asks, not by a timer alone; it writes only real changes and answers the lead's questions.",
@@ -1911,6 +1911,12 @@ export const crewLimits = {
 export const crewWide = {
   minWidth: 1000, maxHeight: 600, bend: 48, gap: 10, entry: 12, span: 380, room: 60, rows: 30,
   nameTop: 33, figureTop: 38, slimTop: 26, slimBottom: 5, noteTop: 20, noteBottom: 7, bottom: 8, top: 9, tightAir: 2,
+  /** T476: the most air between two plain rows when the tree has height to spare: 64 px row pitch less the 30 px a plain name and line reach. */
+  maxAir: 34,
+  /** T476: the normal row pitch; growing air never takes a gap past it (or past what it was). */
+  pitch: 64,
+  /** T476: how far above the pane's foot the footer's text and zed reach; the last row keeps clear of it where its names start left of the footer text's end. */
+  footer: 26, footerText: 82,
 } as const
 
 export const crewWords = {

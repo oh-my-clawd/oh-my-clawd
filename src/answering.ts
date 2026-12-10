@@ -6,7 +6,7 @@ import type { Decision, Yard } from '../types/yard.ts'
 import type { Box, Scene } from '../types/scene.ts'
 import { canAnswer, CONFIRM_IN_CHAT } from './decisions.ts'
 import { textAdvance, textWidth } from './layout/text-width.ts'
-import { askLinkLabel, captionLimits, decisionCard, nativePillPadPx, overlayPaddingPx, pillPadColumns, productionAnswer, raceCar, reviewRowLabel, ticket as words, ticketCard, ticketSiding, ticketSignal } from './words.ts'
+import { askLink, captionLimits, decisionCard, nativePillPadPx, overlayPaddingPx, pillPadColumns, productionAnswer, raceCar, reviewRowLabel, ticket as words, ticketCard, ticketSiding, ticketSignal } from './words.ts'
 
 /** The pane's grid: one cell is 8.46 px wide and 20 tall at 100 % (DESIGN §6 rule 1). */
 export type Cell = { width: number; height: number }
@@ -340,7 +340,7 @@ export type Ticket = {
   /** Backlog 17: the decision's row on the review page, while it is open. */
   review?: string
   /** T75: the ask's own https link (a mock-up's artifact), next to Details. */
-  link?: string
+  link?: string; asks?: string // T477: the kind names the link
   /** What each answer sets off, keyed by the answer as offered: the ticket's plain rows. */
   outcomes?: Record<string, string>
   /** The technical why, behind Details, closed until pressed. */
@@ -364,7 +364,7 @@ function controlRows(ticket: Ticket, width: number, isOpen: boolean, cell: Cell)
   const labelWidth = (label: string) => textAdvance(label, 'words', decisionCard.labelWeight, decisionCard.labelSize)
   const controls = [...ticket.options, words.close].map(label => labelWidth(label) + ticketCard.pillPadding)
   if (ticket.details !== undefined) controls.push(labelWidth(isOpen ? words.hideDetails : words.showDetails) + UNSEEN.base)
-  if (ticket.link !== undefined) controls.push(labelWidth(askLinkLabel))
+  if (ticket.link !== undefined) controls.push(labelWidth(askLink(ticket.asks, 'card')))
   if (ticket.review !== undefined) controls.push(labelWidth(reviewRowLabel))
 
   // T314: a width a single control cannot fit is no width for the card.
@@ -420,7 +420,7 @@ export function ticketOf(yard: Yard, id: string): Ticket | undefined {
     inChat,
     ...(decision.answer !== undefined && decision.answer.is !== 'later' && decision.answer.is !== 'no' && decision.answer.is !== 'deny' ? { given: words.given(decision.choice ?? decision.answer.is) } : {}),
     ...(decision.review === undefined ? {} : { review: decision.review }),
-    ...(decision.link === undefined ? {} : { link: decision.link }),
+    ...(decision.link === undefined ? {} : { link: decision.link, asks: decision.asks }),
     ...(decision.outcomes === undefined || inChat ? {} : { outcomes: decision.outcomes }),
     ...(decision.details === undefined ? {} : { details: decision.details }),
     ...(decision.isProduction === true ? { isProduction: true as const } : {}),

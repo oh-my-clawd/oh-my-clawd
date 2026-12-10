@@ -64,13 +64,24 @@ The plugin reads Git, Claude Code chat transcripts, the Claude desktop app’s s
 
 Where tickets are on, each chat gets a short set of working rules in its instructions until you run `/clawd tickets off`, unless that chat still has a guided step or a saved release command from the guide.
 
-The plugin makes no model calls of its own. Its tools and rules add roughly 800 tokens to each chat's instructions, and roughly 2,000 where tickets are on. It starts a turn in a chat only when you press an answer in the band or on a ticket's card, which reaches the chat that asked as if you had typed it.
+The plugin makes no model calls of its own. Its tools and rules add roughly 800 tokens to each chat's instructions, and roughly 2,000 where tickets are on. It starts a turn in a chat only when you press an answer in the band or on a ticket's card, which reaches the chat that asked as if you had typed it. The one exception is the guided start: once you have chosen **Guide me**, it also gives the chat running the guide its next step once, after a folder move or Git set-up.
 
 The plugin settings:
 
 - **Open on start** (`openOnStart`): turn it off to open the pane only with `/clawd`.
 - **Motion** (`motion`): turn it off for steady lights and still pictures of the current state.
 - **Pixels per pane column** (`pixelsPerColumn`): change it only if the Yard is drawn too wide or too narrow for its pane.
+
+## Update it
+
+In a terminal, run these two commands, then start a new chat:
+
+```
+claude plugin marketplace update oh-my-clawd
+claude plugin update oh-my-clawd@oh-my-clawd
+```
+
+If nothing changed, restart Claude Code.
 
 ## Remove it
 

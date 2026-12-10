@@ -130,7 +130,8 @@ async function makeScratch($: EngineInterface, avoid: readonly string[]): Promis
   const root = await tempRoot($)
   // #10: a TEMP inside the watched checkout would put the scratch repository in it.
   if (root === undefined || isInsideAny(root, avoid)) return undefined
-  const folder = `${root}/oh-my-clawd-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  void sweepScratch($, root).catch(() => undefined) // Not awaited: a chat never waits on the clean-up.
+  const folder =`${root}/oh-my-clawd-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
   try {
     const ran = await runGit($, ['init', '--bare', '-q', folder], root)
     return ran.exitCode === 0 ? folder : undefined
@@ -139,18 +140,20 @@ async function makeScratch($: EngineInterface, avoid: readonly string[]): Promis
   }
 }
 
-async function scratchObjects($: EngineInterface, avoid: readonly string[] = []): Promise<string | undefined> {
+export async function scratchObjects($: EngineInterface, avoid: readonly string[] = []): Promise<string | undefined> {
+  if (scratchFolder !== undefined) {
+    // T480: another chat's sweep may have taken this folder after a week; make a new one then.
+    const kept = await scratchFolder
+    if (kept !== undefined && !(await runGit($, ['rev-parse', '--git-dir'], kept).then(ran => ran.exitCode === 0, () => false))) scratchFolder = undefined
+  }
   scratchFolder ??= makeScratch($, avoid)
   const folder = await scratchFolder
   if (folder === undefined) scratchFolder = undefined
   return folder === undefined ? undefined : `${folder}/objects`
 }
 
-/** Removes this session's scratch folder, at the session's end. Only a folder this file named is ever removed. */
-export async function dropScratch($: EngineInterface): Promise<void> {
-  const folder = await scratchFolder
-  scratchFolder = undefined
-  if (folder === undefined || !/\/oh-my-clawd-[a-z0-9]+$/.test(folder)) return
+/** Removes a scratch folder: cmd's rmdir first (Windows), then rm -rf. The caller has checked the name. */
+async function removeScratchFolder($: EngineInterface, folder: string): Promise<void> {
   try {
     const ran = await $.process.run(['cmd', '/d', '/c', 'rmdir', '/s', '/q', folder.replace(/\//g, '\\')], { timeoutMs: 10000 })
     if (ran.exitCode === 0) return
@@ -158,6 +161,43 @@ export async function dropScratch($: EngineInterface): Promise<void> {
   try {
     await $.process.run(['rm', '-rf', '--', folder], { timeoutMs: 10000 })
   } catch {}
+}
+
+/** Removes this session's scratch folder, at the session's end. Only a folder this file named is ever removed. */
+export async function dropScratch($: EngineInterface): Promise<void> {
+  const folder = await scratchFolder
+  scratchFolder = undefined
+  if (folder === undefined || !/\/oh-my-clawd-[a-z0-9]+$/.test(folder)) return
+  await removeScratchFolder($, folder)
+}
+
+/** A scratch folder's name is `oh-my-clawd-`, the 8-digit base-36 clock stamp, then up to 6 random characters. */
+const scratchName = /^oh-my-clawd-([0-9a-z]{8})[0-9a-z]{0,6}$/
+let scratchSwept = false
+
+/** T480: removes scratch folders left in the temp folder by chats that never ended cleanly. Best effort, once per load. */
+async function sweepScratch($: EngineInterface, root: string): Promise<void> {
+  if (scratchSwept) return
+  scratchSwept = true
+  const listings: (readonly string[])[] = [
+    ['cmd', '/d', '/c', 'dir', '/b', '/ad', `${root.replace(/\//g, '\\')}\\oh-my-clawd-*`],
+    ['ls', '-1', '--', root],
+  ]
+  for (const argv of listings) {
+    let said: string
+    try {
+      const ran = await $.process.run(argv, { timeoutMs: 10000 })
+      if (ran.exitCode !== 0) continue
+      said = ran.stdout
+    } catch { continue }
+    for (const name of said.split(/\r?\n/).map(line => line.trim())) {
+      // Name and age are checked right before each delete, so nothing else in the temp folder is ever touched.
+      const stamp = scratchName.exec(name)?.[1]
+      const made = stamp === undefined ? NaN : parseInt(stamp, 36)
+      if (Number.isFinite(made) && Date.now() - made > thresholds.scratchKeepMs) await removeScratchFolder($, `${root}/${name}`)
+    }
+    return
+  }
 }
 
 async function readText($: EngineInterface, path: string): Promise<string | undefined> {
@@ -1147,6 +1187,15 @@ export async function openBandChat($: EngineInterface, chat: string | undefined,
     } catch {}
   }
   if (location !== undefined) sayInBand($, location)
+}
+
+/** T478: opens an ask's link in the browser, https only, one argv item and no shell; refusals and failed launches are silent. */
+export async function openAskLink($: EngineInterface, href: string | undefined): Promise<void> {
+  try {
+    if (!href || new URL(href).protocol !== 'https:') return
+    const windows = (await $.env.get('OS')) === 'Windows_NT'
+    await $.process.run([windows ? 'explorer.exe' : 'open', href], { timeoutMs: bandCard.linkOpenMs })
+  } catch {}
 }
 
 // ---- The Janitor's log -------------------------------------------------------

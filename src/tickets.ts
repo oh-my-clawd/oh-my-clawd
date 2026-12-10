@@ -849,7 +849,7 @@ export function listText(tickets: Tickets | undefined, now: number, strays: read
 export { BAND_ROWS }
 
 /** One waiting decision as the band lists it: the question, what each answer sets off, and the answers as buttons. Band D, step 2: `askedBy` and `askedByName` are the asker (an actor id), `isBlocking` is true when its question holds a stopped chat, `since` is when it was asked. */
-export type BandRow = { decision: string; setup?: true; ticket?: string; title: string; question: string; options: string[]; inChat?: true; askedBy?: string; askedByName?: string; isBlocking?: true; /** Git raises it (a merge or a release): no chat filed it. */ isGit?: true; since: number; /** T462: the ask's https link (the mock-up). */ link?: string }
+export type BandRow = { decision: string; setup?: true; ticket?: string; title: string; question: string; options: string[]; inChat?: true; askedBy?: string; askedByName?: string; isBlocking?: true; /** Git raises it (a merge or a release): no chat filed it. */ isGit?: true; since: number; /** T462: the ask's https link (the mock-up). */ link?: string; /** T477: the ask's kind, which names its link. */ asks?: string }
 
 export type Band =
   | { kind: 'off' }
@@ -995,7 +995,7 @@ export function bandOf(yard: Yard, limit = BAND_ROWS, progress: 'append' | 'firs
       ...(one.isBlocking ? { isBlocking: true as const } : {}),
       ...(one.source === 'git' ? { isGit: true as const } : {}),
       since: one.since,
-      ...(one.link === undefined ? {} : { link: one.link }),
+      ...(one.link === undefined ? {} : { link: one.link, asks: one.asks }),
     })),
     ...(queue.length > limit ? { more: ticketBand.more(queue.length - limit) } : {}),
   }

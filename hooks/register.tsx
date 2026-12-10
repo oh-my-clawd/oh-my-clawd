@@ -1,6 +1,6 @@
 import type { BoxProps, ButtonProps, Register, RenderElement } from 'claude-code'
 import { readNoticeLines } from '../src/model.ts'
-import { ageAgo, feedbackWords, answering, askLinkBand, askLinkLabel, bandCard, bandColumns, clashCopy, decisionCard, hoverAlt, mod, paneRowPx, partyWords, reviewRowLabel, SNAP_SAID_MS, snapWords, ticket as ticketWords, ticketBand, ticketTab, yardSide } from '../src/words.ts'
+import { ageAgo, feedbackWords, answering, askLink, bandCard, bandColumns, clashCopy, decisionCard, hoverAlt, mod, paneRowPx, partyWords, reviewRowLabel, SNAP_SAID_MS, snapWords, ticket as ticketWords, ticketBand, ticketTab, yardSide } from '../src/words.ts'
 import { sideYardOneBranchRows, type YardPill } from '../src/layout/yardmap.ts'
 import { remarkOf } from '../src/snaps.ts'
 import { isGitWrite, movesHead } from '../src/untracked.ts'
@@ -34,7 +34,7 @@ import { crewStopText } from '../src/layout/crew.ts'
 import type { EngineInterface } from 'claude-code'
 import { pictureNow, recurringTimer } from './clock.ts'
 import { bandIdleWarning, beginIdleTurn, clearIdleTurn } from './live.ts'
-import { crewContextsFor, firstSetup, guideTabs, yardForPane, firstStartCommandReply, helperLaunchReceipt, logDigestNote, noteEnded, openBandChat, pressCounts, promoteOrchestrator, readBandSize, recordSetup, saveBandSize, sharedLog } from './live.ts'
+import { crewContextsFor, firstSetup, guideTabs, yardForPane, firstStartCommandReply, helperLaunchReceipt, logDigestNote, noteEnded, openAskLink, openBandChat, pressCounts, promoteOrchestrator, readBandSize, recordSetup, saveBandSize, sharedLog } from './live.ts'
 import { foldState } from '../src/fold.ts'
 import { fitRows } from '../src/fit.ts'
 import { paneReading, type PaneReading, type PaneReadingState } from '../src/pane-reading.ts'
@@ -528,7 +528,7 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
           : holdPress($,row.decision,b.choice,row.askedByName ?? bandCard.recipient,common)).catch(() => {})} />)
       // T462: the link leads the answers, so a row without one keeps its tree. bandRowFit gives none when narrow or held.
       const buttons = fit.link === undefined ? answers
-        : [<Text key={'mockup:'+row.decision} dimColor size="footnote"><Link href={fit.link} label={askLinkBand} /></Text>].concat(answers)
+        : [<Text key={'mockup:'+row.decision} dimColor size="footnote"><Link href={fit.link} label={askLink(row.asks, 'band')} /></Text>].concat(answers)
       const overflow = !press && fit.moreText ? <Text color={colors.text}>{fit.moreText}</Text> : null
       return <Box key={'row:'+row.decision} flexDirection="column">
         <Box flexDirection="row" gap={1} alignItems="center">{pic(asker)}
@@ -1204,7 +1204,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
           {shown.options.map((choice, at) => <Button key={`ticket:${shown.id}:${choice}`} label={choice} {...(at === 0 ? { variant: 'primary' as const } : {})} onPress={answer(shown.id, choice)} />)}
           <Button key={`ticket:${shown.id}:close`} label={ticketWords.close} role="dismiss" onPress={close} />
           {shown.details === undefined ? null : <Button key={`ticket:${shown.id}:details`} plain dimColor label={details ? ticketWords.hideDetails : ticketWords.showDetails} onPress={flip} />}
-          {shown.link === undefined ? null : <Text dimColor size="footnote"><Link href={shown.link} label={askLinkLabel} /></Text>}
+          {shown.link === undefined ? null : <Text dimColor size="footnote"><Link href={shown.link} label={askLink(shown.asks, 'card')} /></Text>}
           {shown.review === undefined ? null : <Text dimColor size="footnote"><Link href={shown.review} label={reviewRowLabel} /></Text>}
         </Box>
         {details && shown.details !== undefined ? <Text color={colors.muted} size="footnote">{shown.details}</Text> : null}
@@ -1470,7 +1470,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     }
     // T469: the one tall card: its rows, its pill row, and its place on the pictures as they stand (the track does not drop for it).
     const tallRows = chosen && facts && ticketOverlayRows(chosen, facts, yard.lanes.find(lane => lane.id === chosen.lane)?.name ?? ticketTab.noLane, yard.at, waits, true)
-    const tallPills = tallControls(waits?.link !== undefined, !!hold)
+    const tallPills = tallControls(waits?.link === undefined ? undefined : askLink(waits.asks, 'card'), !!hold)
     const tallFor = (layers: TicketPicture[], paneHeight: number) => {
       const picture = layers.find(layer => layer.cardTarget)
       if (!tallCards || !picture || !tallRows) return undefined
@@ -1530,6 +1530,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       if (choice !== undefined) return answer(choice, blank, suffix)
       if (label === ticketTab.hide && chosen) return <Button key={`car:${chosen.id}:close${suffix}`} plain label={blank} role="dismiss" onPress={select(chosen.id)} />
       if (label === ticketBand.undo) return undo(blank, suffix)
+      if (waits?.link !== undefined && label === askLink(waits.asks, 'card')) { const href = waits.link; return <Button key={'car-link' + suffix} plain label={blank} onPress={() => { void openAskLink($, href) }} /> }
       if (label === ticketTab.details) return <Button key={'car-details' + suffix} plain label={blank} onPress={() => { pressedCar.flipDetails(); redraw() }} />
       if (label === ticketTab.answer && waits) return <Button key={'car-answer' + suffix} plain label={blank} onPress={() => { pressedCar.openAnswer(waits.id); redraw() }} />
     }
@@ -1804,22 +1805,19 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const tallSoft = tallPlan ? softRows(tallPlan.rows, tallPlan.top, cell)
       .filter(span => pressable || span.key === `outcome:${heldChoice}`) : []
     const tallArt = tallPlan ? overlayCardArt({ frame: tallPlan.frame, lane: tallPlan.lane, soft: tallSoft, held: heldChoice && `outcome:${heldChoice}`,
-      pills: tallPlan.buttons.map(button => ({ ...button, label: button.label === askLinkLabel ? '' : button.label })), cell: cell.width, pointer: tallPlan.pointer }) : ''
+      pills: tallPlan.buttons, cell: cell.width, pointer: tallPlan.pointer }) : ''
     const overlayArt = tallArt + (listFrame && listOverlay ? overlayCardArt({ frame: listFrame, lane: listOverlay.lane,
       soft: softRows(listOverlay.rows, listOverlay.bounds.top + 1, cell), cell: cell.width }) : '')
     const tallCard = tallPlan && (() => {
       const { left, top, columns: width, inset, rows, buttons, note } = tallPlan
       const room = width - 2 * inset
-      const linkPad = Math.round(ticketCard.pillPadding / 2 / pixelsPerColumn)
       return <Box key="car-detail-card" position="absolute" top={top} left={left} width={width} height={rows.length} flexShrink={0}>
         {rows.flatMap((row, index) => {
           if (row.key.startsWith('pills:')) return [
             ...buttons.map((button, b) => <Box key={`tall-pill:${b}`} position="absolute" top={index} left={button.column - left} width={button.columns} height={1}>
-              {button.label === askLinkLabel && waits?.link !== undefined
-                ? <Box position="absolute" top={0} left={linkPad}><Text><Link href={waits.link} label={askLinkLabel} /></Text></Box>
-                : Array.from({ length: button.columns }, (_, column) => <Box key={String(column)} position="absolute" top={0} left={column} width={1} height={1} overflow="hidden">
-                  {controlButton(button, '', column === 0 ? '' : `:hit:${column}`)}
-                </Box>)}
+              {Array.from({ length: button.columns }, (_, column) => <Box key={String(column)} position="absolute" top={0} left={column} width={1} height={1} overflow="hidden">
+                {controlButton(button, '', column === 0 ? '' : `:hit:${column}`)}
+              </Box>)}
             </Box>),
             ...(note ? [<Box key="tall-note" position="absolute" top={index} left={note.column - left} width={note.columns} height={1}>{sentNote(note.columns)}</Box>] : []),
           ]

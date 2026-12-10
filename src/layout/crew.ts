@@ -692,11 +692,33 @@ function wideLaidOut(crew: Crew, width: number, height: number): CrewLayout {
   const fits = (m: { up: number; down: number }) => m.up + crewWide.top + m.down + crewWide.bottom <= height
   // Short of room, the 4 px of air between rows goes first, then idle chats shrink to a line; a waiting chat is never touched.
   let measure = lay(false, crewLimits.rowAir)
-  for (const [slim, air] of [[false, crewWide.tightAir], [true, crewLimits.rowAir], [true, crewWide.tightAir]] as const) if (!fits(measure)) measure = lay(slim, air)
+  let settled = { slim: false, air: crewLimits.rowAir as number }
+  for (const [slim, air] of [[false, crewWide.tightAir], [true, crewLimits.rowAir], [true, crewWide.tightAir]] as const) if (!fits(measure)) { measure = lay(slim, air); settled = { slim, air } }
+  // T476: a tree that fits spends the height it has to spare on air between rows, up to the normal row pitch, and keeps its top row clear of
+  // the header line when its names start under it. Only a tree that fits with that much room is touched; the last layout run stands.
+  const headed = start < captionBounds.right ? captionBounds.bottom : crewWide.top
+  // The footer ("N gone quiet", "N branches with no one") is drawn at the foot from x 20; a column starting left of its end keeps clear of it too.
+  const footerLine = [crew.gone > 0 && cw.gone(crew.gone), crew.staleBranches && cw.unmanned(crew.staleBranches)].filter(Boolean).join(words.separator)
+  const floor = footerLine && start < crewWide.footerText + crewText(footerLine, 12, 400) ? crewWide.footer : crewWide.bottom
+  const fitsBelow = (m: { up: number; down: number }) => m.up + headed + m.down + floor <= height
+  const gapsOf = () => { const ys = nodes.map(n => n.y).sort((a, b) => a - b); return ys.slice(1).map((y, i) => y - ys[i]!) }
+  let clear: number = crewWide.top, foot: number = crewWide.bottom
+  if (fits(measure) && fitsBelow(measure)) {
+    clear = headed
+    foot = floor
+    // No gap grows past the normal pitch, nor past what it already is (rows with tools or a second line are taller than a plain one).
+    const base = gapsOf()
+    let grown = false
+    for (let air = crewWide.maxAir; air > settled.air && !grown; air--) {
+      measure = lay(settled.slim, air)
+      grown = fitsBelow(measure) && gapsOf().every((g, i) => g <= Math.max(crewWide.pitch, base[i]!))
+    }
+    if (!grown) measure = lay(settled.slim, settled.air)
+  }
   // The root stands at the middle of the height; where the tree is lopsided it slides only as far as keeps it in the pane; only a tree that
   // cannot fit at all makes the picture taller than the pane.
   const centre = Math.round(height / 2)
-  const lowest = measure.up + crewWide.top, highest = height - measure.down - crewWide.bottom
+  const lowest = measure.up + clear, highest = height - measure.down - foot
   const middle = fits(measure) ? Math.max(lowest, Math.min(centre, highest)) : Math.max(centre, lowest)
   const picture = fits(measure) ? height : Math.max(height, Math.ceil((middle + measure.down + crewWide.bottom) / paneRowPx) * paneRowPx)
   for (const n of nodes) n.y += middle

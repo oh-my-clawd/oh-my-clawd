@@ -9,7 +9,7 @@ import { answerIs, waitStopAt } from './decisions.ts'
 import { deployGo, deployId, type DeployLandings } from './deploy.ts'
 import { bandArrivalAt, cueDecision, cueWaitKey, type Cue } from './draw/playlist.ts'
 import { metrics } from './layout/metrics.ts'
-import { askLinkBand, bandCard, bandColumns, bandGauge, crewWords, deployLandedMs, deployTotalMs, deployWait, ellipsis, idleWarning, isBurst, moveTimes, paneRowPx, shortLabel, waitIsRed, ticketBand } from './words.ts'
+import { askLink, bandCard, bandColumns, bandGauge, crewWords, deployLandedMs, deployTotalMs, deployWait, ellipsis, idleWarning, isBurst, moveTimes, paneRowPx, shortLabel, waitIsRed, ticketBand } from './words.ts'
 import { colors, neonInk } from './draw/looks.ts'
 
 export type BandMode = 'card' | 'compact' | 'compact-text' | 'narrow' | 'text'
@@ -220,7 +220,7 @@ export function bandRowFit(row: BandRow, room: number, gap: number, narrow: bool
   let link: string | undefined
   let linkCost = 0
   if (row.link !== undefined && !narrow) {
-    const cost = textPx(askLinkBand) + gap
+    const cost = textPx(askLink(row.asks, 'band')) + gap
     const withMockup = fitAt(space - cost)
     if (keeps(withMockup)) {
       fit = withMockup

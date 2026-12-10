@@ -6,7 +6,7 @@ import { remarkOf } from '../src/snaps.ts'
 import { isGitWrite, movesHead } from '../src/untracked.ts'
 import { clashLine } from '../src/clipboard.ts'
 import { colors, neonInk, neonLaneColor } from '../src/draw/looks.ts'
-import { drawTicketSheet, ticketCardPills } from '../src/draw/index.ts'
+import { drawTicketSheet, overlayCardArt, ticketCardPills } from '../src/draw/index.ts'
 import { yardCaptionX } from '../src/draw/yardmap.ts'
 import { hasHoverShapes } from '../src/draw/hover.ts'
 import { bandColumn, buttonRowSpacer, captionFor, nextPoseAt, bandMeasures, type CardPicture } from '../src/draw/band.ts'
@@ -28,7 +28,7 @@ import type { Yard } from '../types/yard.ts'
 import type { Ticket } from '../types/tickets.ts'
 import { ticketButtons, ticketSelection } from './ticket-buttons.ts'
 import { nativeTicketFacts, textColumns, ticketFactsLine, ticketFactsRoom, ticketFactsRuns } from './ticket-facts-line.ts'
-import { endTicketDetailRow, nativeCardBox, outsideTicketOverlay, packTicketSheet, paintTicketCard, placeSheetOverlay, placeTicketList, placeTicketOverlay, ticketControls, ticketDetailLines, ticketDetailsFor, ticketDetailsOf, ticketOverlayRows, wrapTicketDetailLine, type TicketCardPlan, type TicketPicture } from './ticket-details.ts'
+import { endTicketDetailRow, hoverOutside, nativeCardBox, outsideTicketOverlay, packTicketSheet, paintPaneArt, paintTicketCard, placeSheetOverlay, placeTallTicketCard, placeTicketList, placeTicketOverlay, softRows, tallControls, ticketControls, ticketDetailLines, ticketDetailsFor, ticketDetailsOf, ticketOverlayRows, wrapTicketDetailLine, type TicketCardPlan, type TicketPicture } from './ticket-details.ts'
 import { branchSignalTitle } from '../src/yard-branches.ts'
 import { crewStopText } from '../src/layout/crew.ts'
 import type { EngineInterface } from 'claude-code'
@@ -944,7 +944,9 @@ function readNoticeFor({ Box, Text }: Pick<ReturnType<EngineInterface['ui']['res
 }
 
 export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number, moves:boolean, snaps:boolean, read:typeof liveYard=liveYard, readLog:typeof sharedLog=sharedLog,
-  replayState = createReplayState('oh-my-clawd', ['oh-my-clawd', TICKETS_PANE, CREW_PANE])) {
+  replayState = createReplayState('oh-my-clawd', ['oh-my-clawd', TICKETS_PANE, CREW_PANE]),
+  /** T469: off, a pick always shows the one-line card and Details, as when the tall card finds no place (the tests of that card). */
+  tallCards = true) {
   let crewSelected:string|undefined
   let setupOpen=false
   let crewNote:string|undefined
@@ -1399,7 +1401,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const paint = wakePainter($, ticketsPaneFor)
     noteSeen()
     const ui = $.ui.resolve(e)
-    const { Box, Text, Svg, Button } = ui
+    const { Box, Text, Svg, Button, Link } = ui
     if (e.surface === 'terminal') return <Text>{mod.terminal}</Text>
     const viewport = trackViewport(TICKETS_PANE, e.surface, e.props)
     const { bodyColumns, scroll } = viewport()
@@ -1453,9 +1455,36 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const cell = { width: pixelsPerColumn, height: paneRowPx }
     const sentSaid = hold === undefined ? bandNote(Date.now()) : holdingSaid(hold)
     const facts = chosen && ticketDetailsOf(chosen, yard.at, waits, replay.workers.get(chosen.id)?.rider, true)
+    const foldVisible = slot >= TICKET_GRID_MIN && yard.tickets?.isOn
+    const protectedPill = (width: number, y: number, row: number) => {
+      const x = columns * pixelsPerColumn - Math.round(captionLimits.right / pixelsPerColumn) * pixelsPerColumn
+      const hitWidth = Math.ceil(width / pixelsPerColumn) * pixelsPerColumn
+      return [{ x: slot - captionLimits.right - width, y, w: width, h: captionLimits.pillHeight },
+        { x: x - hitWidth, y: row * paneRowPx, w: hitWidth, h: paneRowPx }]
+    }
+    // The Log pill under the last stage, and Small at the top while it shows: no card covers them.
+    const protectedFor = (priorRows: number, footTop: number) => {
+      const pills = protectedPill(captionLimits.pillWidth, (priorRows + footTop) * paneRowPx, priorRows + Math.round(footTop))
+      if (foldVisible) pills.push(...protectedPill(ticketFold.pillWidth, folded ? paneRowPx : 0, folded ? ticketCard.compactPillRow : 0))
+      return pills
+    }
+    // T469: the one tall card: its rows, its pill row, and its place on the pictures as they stand (the track does not drop for it).
+    const tallRows = chosen && facts && ticketOverlayRows(chosen, facts, yard.lanes.find(lane => lane.id === chosen.lane)?.name ?? ticketTab.noLane, yard.at, waits, true)
+    const tallPills = tallControls(waits?.link !== undefined, !!hold)
+    const tallFor = (layers: TicketPicture[], paneHeight: number) => {
+      const picture = layers.find(layer => layer.cardTarget)
+      if (!tallCards || !picture || !tallRows) return undefined
+      const last = layers.at(-1)!, priorRows = last.top / paneRowPx
+      const boardEnd = fitRows(Math.max(paneHeight / paneRowPx, priorRows + rowsOf(last.height, cell)), e.props.scroll)
+      const shown = view && { offset: view.offset, rows: Math.min(view.offset + view.rows, boardEnd) - view.offset }
+      const pane = { x: 0, y: (shown?.offset ?? 0) * paneRowPx, w: slot, h: (shown?.rows ?? boardEnd) * paneRowPx }
+      return placeTallTicketCard(picture, tallRows, cell, pane, protectedFor(priorRows, last.foot / paneRowPx), tallPills, sentSaid)
+    }
     const drawn = paint(yard, slot, paneTime(moves,now), chosen?.id,
       shownRows === undefined ? undefined : Math.max(0, shownRows - ticketRoomRows) * paneRowPx,folded,caption,
-      { reissue: true, sheet: answeringTicket, replay, card: facts && { cell, facts, controls, view, note: sentSaid, anchor: pressedCar.anchor } })
+      { reissue: true, sheet: answeringTicket, replay, card: facts && { cell, facts, controls, view, note: sentSaid, anchor: pressedCar.anchor,
+        ...(tallCards ? { tall: (pictures: TicketPicture[], paneHeight: number) => tallFor(pictures, paneHeight) !== undefined } : {}) } })
+    const tallPlan = drawn.kind !== 'words' && drawn.tall ? tallFor(drawn.kind === 'stack' ? drawn.pictures : [drawn], drawn.paneHeight) : undefined
     const paneRows = drawn.paneHeight / paneRowPx
     const redraw = (): void => {
       try {
@@ -1588,22 +1617,13 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     lastPictures.set(TICKETS_PANE,{width:Math.max(...layers.map(p => p.width)),tree:picture})
     const viewportEnd = view ? Math.min(view.offset+view.rows,fitRows(boardRows,e.props.scroll)) : Infinity
     const visible = view && { offset: view.offset, rows: viewportEnd - view.offset }
-    const stages = layers.map(p => ticketDetailsFor(p, layers, cell, facts, controls, factsWidth, visible, sentSaid, drawn.answerSheet))
+    const stages: ReturnType<typeof ticketDetailsFor>[] = layers.map(p => tallPlan ? {} : ticketDetailsFor(p, layers, cell, facts, controls, factsWidth, visible, sentSaid, drawn.answerSheet))
     const edgeIndex = stages.findIndex(stage => stage.sheet?.outsideBand)
     const edgeSheet = edgeIndex < 0 ? undefined : stages[edgeIndex].sheet
     const edgeTop = edgeSheet ? stageTops[edgeIndex] + edgeSheet.top : 0
     // The last stage paints the edge sheet before Log. Keep its position in pane rows for sizing.
     const boardEnd = fitRows(edgeSheet ? Math.max(boardRows, edgeTop + edgeSheet.rows) : boardRows, e.props.scroll)
-    const foldVisible = slot >= TICKET_GRID_MIN && yard.tickets?.isOn
-    const protectedPill = (width: number, y: number, row: number) => {
-      const x = columns * pixelsPerColumn - Math.round(captionLimits.right / pixelsPerColumn) * pixelsPerColumn
-      const hitWidth = Math.ceil(width / pixelsPerColumn) * pixelsPerColumn
-      return [{ x: slot - captionLimits.right - width, y, w: width, h: captionLimits.pillHeight },
-        { x: x - hitWidth, y: row * paneRowPx, w: hitWidth, h: paneRowPx }]
-    }
-    const protectedPills = protectedPill(captionLimits.pillWidth, (priorRows + footTop) * paneRowPx, priorRows + Math.round(footTop))
-    if (foldVisible) protectedPills.push(...protectedPill(ticketFold.pillWidth,
-      folded ? paneRowPx : 0, folded ? ticketCard.compactPillRow : 0))
+    const protectedPills = protectedFor(priorRows, footTop)
     const pillIndex = stages.findIndex(stage => stage.card !== undefined)
     const pane = { x: 0, y: (visible?.offset ?? 0) * paneRowPx, w: slot, h: (visible?.rows ?? boardEnd) * paneRowPx }
     const detailRows = chosen && facts && ticketOverlayRows(chosen, facts, yard.lanes.find(lane => lane.id === chosen.lane)?.name ?? ticketTab.noLane, yard.at, waits)
@@ -1631,7 +1651,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
         if (anchor.y < pane.y || anchor.y + anchor.h > pane.y + pane.h) return undefined
         const buttonOverhang = Math.max(0, UNSEEN.base + UNSEEN.perSpace - cell.width)
         const obstacles = [{ x: 0, y: 0, w: slot, h: paneRowPx },
-          ...protectedPills.map(box => ({ ...box, w: box.w + buttonOverhang }))]
+          ...protectedPills.map(box => ({ ...box, w: box.w + buttonOverhang })), ...(tallPlan ? [tallPlan.frame] : [])]
         for (const [i, { card, sheet }] of stages.entries()) {
           const y = layers[i].top
           if (card) {
@@ -1644,11 +1664,15 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
         }
         // Each id takes its own car's ink (src/draw/index.ts paintSmallCar).
         const inkOf = (t: Ticket) => { const state = ticketCarState(yard, t); return state ? neonInk[state] : neonLaneColor(ticketLaneIndex(yard, t)) }
-        return placeTicketList(anchor, list, cell, pane, obstacles, inkOf)
+        const placed = placeTicketList(anchor, list, cell, pane, obstacles, inkOf)
+        return placed && { ...placed, lane: ticketLaneIndex(yard, list[0]!) }
       }
       pressedCar.closeList()
     })()
-    const overlay = detailsOverlay ?? listOverlay
+    // T469: presses under the tall card step aside, as under the Details card (its frame has half a row above and below its rows).
+    const tallOverlay = tallPlan && { bounds: { left: tallPlan.left, top: tallPlan.top - .5, width: tallPlan.columns, height: tallPlan.rows.length + 1 } }
+    const overlay = tallOverlay ?? detailsOverlay ?? listOverlay
+    const shownList = detailsOverlay ?? listOverlay
     const presses = (picture: TicketPicture, hover: string, covered?: string[]) => {
       if (!overlay) return { below: ticketButtons(picture.scene, cell, select, Box, Button, covered, openList), above: [] }
       const { left, top, width, height: overlayRows } = overlay.bounds
@@ -1726,12 +1750,33 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       return <Box key="sheet-edge" position="absolute" top={edgeTop-priorRows} left={0}><Svg source={source} alt={hoverAlt} width={width} height={height} /></Box>
     })()
     let overlayCard
+    // T469: the "+N more" list lies in the tall card's frame, half a row inside its bounds, each ticket on a soft row.
+    const listFrame = shownList === listOverlay && listOverlay ? { x: listOverlay.bounds.left * cell.width, y: (listOverlay.bounds.top + .5) * paneRowPx,
+      w: listOverlay.bounds.width * cell.width, h: (listOverlay.bounds.height - 1) * paneRowPx } : undefined
     try {
-      if (overlay) {
-        const rowWidth = overlay.bounds.width - 2 * (1 + overlay.bounds.paddingX)
-        overlayCard = <Box key="car-detail-card" position="absolute" {...overlay.bounds} flexDirection="column" flexShrink={0}
+      if (shownList && listFrame) {
+        const inset = 1 + shownList.bounds.paddingX, rowWidth = shownList.bounds.width - 2 * inset
+        const { left, top, width, height } = shownList.bounds
+        overlayCard = <Box key="car-detail-card" position="absolute" left={left} top={top} width={width} height={height} flexShrink={0}>
+          {shownList.rows.map((row, index) => row.ticket !== undefined ? (
+            <Box key={row.key} position="absolute" top={1 + index} left={inset} width={rowWidth} height={1} flexShrink={0}>
+              <Text><Text color={row.ink}>{row.ticket}</Text>{row.text.slice(row.ticket.length)}</Text>
+              <Box position="absolute" top={0} left={0}>
+                <Button key={row.key} plain label={NBSP.repeat(spacesFor(rowWidth * cell.width))}
+                  onPress={select(row.ticket, false, pressedCar.list)} />
+              </Box>
+            </Box>
+          ) : (
+            <Box key="list-more" position="absolute" top={1 + index} left={inset} width={rowWidth} height={1} flexShrink={0}>
+              <Text key={row.key}>{row.text}</Text>
+            </Box>
+          ))}
+        </Box>
+      } else if (shownList) {
+        const rowWidth = shownList.bounds.width - 2 * (1 + shownList.bounds.paddingX)
+        overlayCard = <Box key="car-detail-card" position="absolute" {...shownList.bounds} flexDirection="column" flexShrink={0}
           borderStyle="single" borderColor={colors.line} backgroundColor={colors.canvas}>
-          {overlay.rows.map(row => row.ticket !== undefined ? (
+          {shownList.rows.map(row => row.ticket !== undefined ? (
             <Box key={row.key} position="relative" width={rowWidth} height={1} flexShrink={0}>
               <Text><Text color={row.ink}>{row.ticket}</Text>{row.text.slice(row.ticket.length)}</Text>
               <Box position="absolute" top={0} left={0}>
@@ -1749,9 +1794,55 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       }
     } catch (error) {
       // A list card that fails to build closes, so the next draw doesn't bring it back unasked.
-      if (overlay && overlay === listOverlay) pressedCar.closeList()
+      if (shownList && shownList === listOverlay) pressedCar.closeList()
       throw error
     }
+    // T469: the tall card. Its words are native, line by line; its frame, soft answer boxes, pills and pointer are in the picture.
+    // During the 4 s hold the pressed answer keeps its box with an amber edge, the others lose theirs and their words go muted.
+    const heldChoice = hold && waits && hold.id === waits.id ? hold.choice : undefined
+    const pressable = choices.length > 0
+    const tallSoft = tallPlan ? softRows(tallPlan.rows, tallPlan.top, cell)
+      .filter(span => pressable || span.key === `outcome:${heldChoice}`) : []
+    const tallArt = tallPlan ? overlayCardArt({ frame: tallPlan.frame, lane: tallPlan.lane, soft: tallSoft, held: heldChoice && `outcome:${heldChoice}`,
+      pills: tallPlan.buttons.map(button => ({ ...button, label: button.label === askLinkLabel ? '' : button.label })), cell: cell.width, pointer: tallPlan.pointer }) : ''
+    const overlayArt = tallArt + (listFrame && listOverlay ? overlayCardArt({ frame: listFrame, lane: listOverlay.lane,
+      soft: softRows(listOverlay.rows, listOverlay.bounds.top + 1, cell), cell: cell.width }) : '')
+    const tallCard = tallPlan && (() => {
+      const { left, top, columns: width, inset, rows, buttons, note } = tallPlan
+      const room = width - 2 * inset
+      const linkPad = Math.round(ticketCard.pillPadding / 2 / pixelsPerColumn)
+      return <Box key="car-detail-card" position="absolute" top={top} left={left} width={width} height={rows.length} flexShrink={0}>
+        {rows.flatMap((row, index) => {
+          if (row.key.startsWith('pills:')) return [
+            ...buttons.map((button, b) => <Box key={`tall-pill:${b}`} position="absolute" top={index} left={button.column - left} width={button.columns} height={1}>
+              {button.label === askLinkLabel && waits?.link !== undefined
+                ? <Box position="absolute" top={0} left={linkPad}><Text><Link href={waits.link} label={askLinkLabel} /></Text></Box>
+                : Array.from({ length: button.columns }, (_, column) => <Box key={String(column)} position="absolute" top={0} left={column} width={1} height={1} overflow="hidden">
+                  {controlButton(button, '', column === 0 ? '' : `:hit:${column}`)}
+                </Box>)}
+            </Box>),
+            ...(note ? [<Box key="tall-note" position="absolute" top={index} left={note.column - left} width={note.columns} height={1}>{sentNote(note.columns)}</Box>] : []),
+          ]
+          const choice = row.key.startsWith('outcome:') ? row.key.slice('outcome:'.length, row.key.lastIndexOf(':')) : undefined
+          if (choice !== undefined) {
+            const line = Number(row.key.slice(row.key.lastIndexOf(':') + 1))
+            const ink = heldChoice === undefined || heldChoice === choice ? neonInk.wait : colors.muted
+            return [
+              <Box key={row.key} position="absolute" top={index} left={inset} width={room} height={1}>
+                <Text color={colors.text} wrap="truncate-end">{row.answer ? <Text bold color={ink}>{row.answer}</Text> : null}{row.text.slice(row.answer?.length ?? 0)}</Text>
+              </Box>,
+              // One unseen Button over the whole soft box, line by line (P115: the words stay outside it).
+              ...(pressable ? [<Box key={`${row.key}:press`} position="absolute" top={index} left={1}>
+                {answer(choice, NBSP.repeat(spacesFor((width - 2) * pixelsPerColumn)), line ? `:line:${line}` : '')}
+              </Box>] : []),
+            ]
+          }
+          return [<Box key={row.key} position="absolute" top={index} left={inset} width={room} height={1}>
+            <Text color={row.tone ? colors.muted : colors.text} bold={row.bold} size={row.tone === 'footnote' ? 'footnote' : undefined} wrap="truncate-end">{row.text}</Text>
+          </Box>]
+        })}
+      </Box>
+    })()
     // T377: the plain lines end above the sheet, the visible rows' end and the Log row, and start inside the visible rows.
     const logRow = Math.floor(priorRows + footTop)
     const lineBottom = Math.min(sheetTop ?? 0, visible ? Math.floor(visible.offset + visible.rows) : Infinity, logRow < (sheetTop ?? 0) ? logRow : Infinity)
@@ -1761,8 +1852,12 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
         {layers.map((p,i) => {
           const { sheet, card } = stages[i]
           const stageRows = layerRows[i], band = p.selectedBand
-          const hover = sheet && band && !sheet.outsideBand ? drawTicketSheet(p.hover, p.width, band, p.foot) : p.hover
-          const painted = card && paintTicketCard(p, card, cell, false)
+          const sheetHover = sheet && band && !sheet.outsideBand ? drawTicketSheet(p.hover, p.width, band, p.foot) : p.hover
+          const hover = tallPlan ? hoverOutside(sheetHover, { ...tallPlan.frame, y: tallPlan.frame.y - p.top }) : sheetHover
+          // Today's one-line card, then the tall card or the list's frame and rows over it, each in the picture (or a layer of its own when the picture is full).
+          const withCard = card ? paintTicketCard(p, card, cell, false) : undefined
+          const withArt = overlayArt ? paintPaneArt({ ...p, source: withCard?.source ?? p.source }, overlayArt, tallPlan?.frame) : undefined
+          const painted = withCard || withArt ? { source: withArt?.source ?? withCard!.source, layers: [withCard?.layer, withArt?.layer].filter(layer => layer !== undefined) } : undefined
           const hits = presses(p, hover, sheet && drawn.answerSheet !== 'fallback' ? band?.tickets : undefined)
           // The blanks under the edge sheet sit just above its cover, which takes every press beneath it (P46).
           const edgeCover = edgeArt && [edgeArt, ...hits.above]
@@ -1770,7 +1865,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
             <Box key="picture-at" position="absolute" top={0} left={0}>{painted && painted.source !== p.source ?
               <Svg key={`picture:${i}`} source={painted.source} alt={p.alt} width={p.width} height={p.height} /> : images[i]}</Box>,
             hoverLayer(ui, p, hover),
-            painted?.layer && <Box key="card-at" position="absolute" top={0} left={0}><Svg source={painted.layer} alt={hoverAlt} width={p.width} height={p.height} /></Box>,
+            ...(painted?.layers ?? []).map((layer, n) => <Box key={n ? `card-at:${n}` : 'card-at'} position="absolute" top={0} left={0}><Svg source={layer} alt={hoverAlt} width={p.width} height={p.height} /></Box>),
             ...hits.below,
             i===0 && slot>=TICKET_GRID_MIN && yard.tickets?.isOn ? foldButton : null,
           ]
@@ -1801,6 +1896,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
           {ticketDetailLines(facts).slice(0, 2).map((line, index) => <Text key={'detail:' + index} wrap="truncate-end">{line}</Text>)}
         </Box>}
         {overlayCard}
+        {tallCard}
       </Box>
     )
   }).catch(($, e) => {

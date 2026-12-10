@@ -2017,11 +2017,16 @@ async function ensureIdentity($: EngineInterface): Promise<boolean> {
       if (!identityTimers.has(stop)) return
       setHeartbeatSession(cli, false, stop)
       if (session !== undefined || heartbeatEnded) return
-      if (identityReading === undefined && now >= userIdentityRetryAt) {
+      const fresh = () => {
+        if (identityReading !== undefined || now < userIdentityRetryAt) return false
         userIdentityRetryAt = now + identityLimits.waitMs
         seekIdentity($, cli, now, true)
+        return true
       }
+      const started = fresh()
       await identityReading?.work
+      // A read that was already running may have looked before this chat's record named it: read again.
+      if (!started && session === undefined && !heartbeatEnded && identityTimers.has(stop) && fresh()) await identityReading?.work
     }).finally(() => {
       if (userIdentityWait === wait) userIdentityWait = undefined
     })

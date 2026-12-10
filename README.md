@@ -26,7 +26,7 @@ One promise before we go on. Oh My Clawd watches, and it passes your answers to 
 
 ## Install
 
-It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.334, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories.
+It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.335, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories.
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**. Click **Add marketplace**, enter `oh-my-clawd/oh-my-clawd`, then click **Add plugin**.
 
@@ -64,7 +64,7 @@ The plugin reads Git, Claude Code chat transcripts, the Claude desktop app’s s
 
 Where tickets are on, each chat gets a short set of working rules in its instructions until you run `/clawd tickets off`, unless that chat still has a guided step or a saved release command from the guide.
 
-The plugin makes no model calls of its own. Its tools and rules add roughly 800 tokens to each chat's instructions, and roughly 2,000 where tickets are on. It starts a turn in a chat only when you press an answer in the band, which reaches the chat that asked as if you had typed it.
+The plugin makes no model calls of its own. Its tools and rules add roughly 800 tokens to each chat's instructions, and roughly 2,000 where tickets are on. It starts a turn in a chat only when you press an answer in the band or on a ticket's card, which reaches the chat that asked as if you had typed it.
 
 The plugin settings:
 

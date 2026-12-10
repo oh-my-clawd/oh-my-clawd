@@ -7,7 +7,7 @@ import { roleArt } from './role-art.ts'
 import { colors, fonts, neonInk, neonLaneColor, partLook, textLook } from './looks.ts'
 import { neonWriter, escapeNeon, type Glow, type TicketDrawing } from './neon.ts'
 import { TICKET_STAGES } from '../../types/tickets.ts'
-import { captionLimits, critterLife, logWords, paneRowPx, raceCar, ticketCard, ticketFacts, ticketFold, ticketLane, ticketSiding, ticketStage, ticketTab, ticketWelcome, pictureLimit, waitIsRed } from '../words.ts'
+import { captionLimits, critterLife, logWords, paneRowPx, raceCar, tallCard, ticketCard, ticketFacts, ticketFold, ticketLane, ticketSiding, ticketStage, ticketTab, ticketWelcome, pictureLimit, waitIsRed } from '../words.ts'
 import { drawTicketFoot, emptyCaption, glassPill, type CaptionLine } from '../caption.ts'
 import { raceSignalShift, ticketLanePartId, ticketSlice } from '../ticket-geometry.ts'
 import { lifeFrozen } from './life.ts'
@@ -229,6 +229,25 @@ export function ticketCardArt(frame: Box & { pointer?: { x: number; h: number } 
     + `${hook}H${n(x + radius)}${corner(x,bottom - radius)}V${n(y + radius)}${corner(x + radius,y)}Z`
   return `<path data-ticket-card="true" d="${d}" fill="${colors.canvas}" stroke="${neonLaneColor(lane)}" stroke-opacity="${ticketFacts.edgeOpacity}" stroke-width="${ticketFacts.edgePx}" stroke-linejoin="round"/>`
     + ticketCardPills(buttons, cell)
+}
+
+/** T469: the tall card and the "+N more" list, in pane pixels: the frame as the one-line card's, a soft box per answer or listed
+ *  ticket (`held` gets the amber pill edge), the pill row and the pointer to the picked car. Pills whose word is native pass label ''. */
+export function overlayCardArt({ frame, lane, soft, held, pills = [], cell = CELL.width, pointer }: { frame: Box; lane: number
+  soft: readonly { key: string; y: number; h: number }[]; held?: string; pills?: readonly { column: number; columns: number; y: number; label: string }[]
+  cell?: number; pointer?: { x1: number; y1: number; x2: number; y2: number } }) {
+  const n = (px: number) => +px.toFixed(3)
+  const ink = neonLaneColor(lane), edge = `stroke="${ink}" stroke-opacity="${ticketFacts.edgeOpacity}"`
+  const { answerInset: inset, answerTrim: trim, answerRadius: rx } = tallCard
+  const defs = soft.length ? `<defs><linearGradient id="card-soft" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="${tallCard.answerTop}"/>`
+    + `<stop offset="1" stop-color="#fff" stop-opacity="${tallCard.answerBottom}"/></linearGradient></defs>` : ''
+  const line = pointer ? `<line x1="${n(pointer.x1)}" y1="${n(pointer.y1)}" x2="${n(pointer.x2)}" y2="${n(pointer.y2)}" ${edge} stroke-width="${tallCard.pointerPx}"/>`
+    + `<circle cx="${n(pointer.x2)}" cy="${n(pointer.y2)}" r="${tallCard.dotRadius}" fill="${ink}"/>` : ''
+  const card = `<rect data-ticket-card="true" x="${n(frame.x)}" y="${n(frame.y)}" width="${n(frame.w)}" height="${n(frame.h)}" rx="${Math.min(ticketLane.radiusPx, frame.w / 2, frame.h / 2)}"`
+    + ` fill="${colors.canvas}" ${edge} stroke-width="${ticketFacts.edgePx}"/>`
+  const boxes = soft.map(({ key, y, h }) => `<rect data-soft-row="${escapeNeon(key)}" x="${n(frame.x + inset)}" y="${n(y + trim / 2)}" width="${n(frame.w - 2 * inset)}"`
+    + ` height="${n(h - trim)}" rx="${rx}" fill="url(#card-soft)" stroke="${key === held ? neonInk.wait : neonInk.cool}" stroke-opacity="${key === held ? tallCard.heldEdgeOpacity : tallCard.answerEdgeOpacity}" stroke-width="1"/>`).join('')
+  return defs + line + card + boxes + ticketCardPills(pills, cell)
 }
 
 export function ticketCardPills(buttons: readonly { column: number; columns: number; y: number; label: string }[], cell: number) {
@@ -558,7 +577,11 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
           x = hit.x + hit.w
           y = Math.min(Math.max(y, hit.y - inset + raceCar.chipHitRise), hit.y + hit.h - inset + raceCar.chipHitRise - raceCar.chipHitHeight)
         }
-        return `<text ${label}x="${x}" y="${y}" text-anchor="end" font-size="${raceCar.chipSize}" fill="${chip.state ? neonInk[chip.state] : colors.muted}">${chip.text}</text>`
+        // T469: the count wears a glass pill, its edge amber only when a ticket it hides waits on the person.
+        const textW = chip.w ?? 0, pad = raceCar.chipGap
+        const pill = !textW ? '' : glassPill(+(x - textW - pad).toFixed(3), y - raceCar.chipHitRise - (captionLimits.pillHeight - raceCar.chipHitHeight) / 2,
+          +(textW + 2 * pad).toFixed(3), undefined, chip.state ? neonInk.wait : neonInk.cool).replace('<rect ', `<rect ${label}`)
+        return `${pill}<text ${label}x="${x}" y="${y}" text-anchor="end" font-size="${raceCar.chipSize}" fill="${chip.state ? neonInk[chip.state] : colors.muted}">${chip.text}</text>`
       }
       const chips = lane.chips.map((chip,i) => paintChip(chip,i,sidingCounts.find(p => p.parent === parent && p.data?.chip === i))).join('')
       const next = smallCars.filter(part => part.parent === parent)

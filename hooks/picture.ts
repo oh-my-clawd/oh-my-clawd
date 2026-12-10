@@ -43,7 +43,7 @@ export type Drawn = { paneHeight: number } & (
 )
 type TicketDrawn = Extract<Drawn, {kind:'words'}> |
   (({kind:'svg'; fittedCardTitle?:string} & TicketPicture | {kind:'stack'; pictures:TicketPicture[]}) &
-    {paneHeight:number; nextAt?:number; answerSheet?:TicketAnswerSheet})
+    {paneHeight:number; nextAt?:number; answerSheet?:TicketAnswerSheet; tall?:boolean})
 
 /** The row the pane's text is laid on, in px (answering.ts `CELL`). */
 const ROW = paneRowPx
@@ -960,12 +960,13 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
     const fadeAt = change.fade ? now : undefined
     // The lock is on the move and caption, not on their serialized phases or the current press.
     const paintSelection = (at: number | undefined, selected: string | undefined, held: string | undefined, showCard: boolean,
-      prior: typeof ticketRails, sheet: boolean, outline = showCard, cell = CELL, anchor?: string) => {
+      prior: typeof ticketRails, sheet: boolean, outline = showCard, cell = CELL, anchor?: string, tall = false) => {
       // T400: a picked folded ticket keeps its place, so the board is the settled one.
       const board = settled
       const pressedLane = board.lanes.find(row => row.cars.some(car => car.id === selected))
       const pressedCar = pressedLane?.cars.find(car => car.id === selected)
-      const railOffset = !board.folded && showCard && pressedLane && pressedCar ? ticketCardRailOffset(board, pressedLane, pressedCar) : 0
+      // T469: the tall card lies over the board, so the picked lane's track does not drop for it.
+      const railOffset = !tall && !board.folded && showCard && pressedLane && pressedCar ? ticketCardRailOffset(board, pressedLane, pressedCar) : 0
       const scene = pressedLane ? lowerTicketRail(board, pressedLane.id, railOffset) : board
       const seatFade = at !== undefined && reissue && prior && prior.room === room && !scene.folded && !prior.scene.folded && moveUntil <= at
         ? ticketSeatChange(scene, selected, prior, at) : undefined
@@ -989,8 +990,8 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
         scene.lanes.find(l => l.index === (laneIndex === -1 ? yard.lanes.length : laneIndex)))
       const withSelection = carLane && outline ? { ...scene, lanes:scene.lanes.map(l => l !== carLane ? l :
         { ...l, cars:l.cars.map(c => c.id !== selected ? c : { ...c, selected:outline }) }) } : scene
-      // The native line repeats the selected title. Keep the other car titles.
-      const drawing = !outline || withSelection === scene || scene.folded ? withSelection : { ...withSelection, lanes:withSelection.lanes.map(l =>
+      // The native line repeats the selected title. Keep the other car titles. The tall card stands beside the car, so it keeps its own.
+      const drawing = tall || !outline || withSelection === scene || scene.folded ? withSelection : { ...withSelection, lanes:withSelection.lanes.map(l =>
         l.index !== carLane?.index ? l : { ...l, cars:l.cars.map(c => !c.selected || !c.race ? c :
           { ...c, race:{ ...c.race, titleY:undefined } }) }) }
       const previousCars = folding ? new Map(before?.lanes.flatMap(l => l.cars.map(c => [c.partId,c] as const))) : undefined
@@ -1053,8 +1054,12 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
       const prior = ticketRails?.repo === yard.repo.name && ticketRails.slot === slot ? ticketRails : undefined
       let answerSheet: TicketAnswerSheet | undefined = sheet ? 'answer' : undefined
       let fittedCardTitle: string | undefined
-      let painted = paintSelection(at, selected, held, !sheet, prior, sheet, !sheet, card?.cell, card?.anchor)
-      if (!sheet && card) {
+      // T469: try the tall card on the board as it stands; without a place, draw today's card as before.
+      const tallFirst = !sheet && card?.tall !== undefined
+      let painted = paintSelection(at, selected, held, !sheet, prior, sheet, !sheet, card?.cell, card?.anchor, tallFirst)
+      const tall = tallFirst && card!.tall!(painted.pictures, sidePane ? painted.pictures[0]?.height ?? paneHeight : paneHeight)
+      if (tallFirst && !tall) painted = paintSelection(at, selected, held, !sheet, prior, sheet, !sheet, card?.cell, card?.anchor)
+      if (!sheet && card && !tall) {
         const { facts, controls, cell, view, note } = card
         const target = painted.pictures.find(p => p.cardTarget || p.cardAnchor)
         const local = view && target && { offset: view.offset - target.top / cell.height, rows: view.rows }
@@ -1088,10 +1093,11 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
       if (reissue && at !== undefined) ticketRails = { repo:yard.repo.name, slot, room, picked:selected, scene, fade:seatFade, slides }
       const deadline = seatFade ? Math.min(nextAt ?? Infinity, seatFade.at + motionTimes.fade) : nextAt
       const due = deadline === undefined ? {paneHeight} : {nextAt:deadline,paneHeight}
-      if (pictures.length === 1) return { kind:'svg', ...pictures[0], ...due, paneHeight:sidePane ? pictures[0].height : paneHeight, answerSheet,
+      const tallMark = tall ? { tall } : {}
+      if (pictures.length === 1) return { kind:'svg', ...pictures[0], ...due, paneHeight:sidePane ? pictures[0].height : paneHeight, answerSheet, ...tallMark,
         ...(fittedCardTitle === undefined ? {} : { fittedCardTitle }), source:flight?.active ? pictures[0].source :
         entered(TICKETS_TAB,pictures[0].source,'data-ticket',lamps,slot,pictures[0].height,at) }
-      return { kind:'stack',pictures,...due,answerSheet }
+      return { kind:'stack',pictures,...due,answerSheet,...tallMark }
     }
     drawn = paintTickets(now,selected,held,sheet,card)
   }

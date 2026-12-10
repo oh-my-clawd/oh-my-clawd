@@ -22,7 +22,7 @@ export type TicketDrawing = Scene & { native: Scene; left: number; pitch: number
   headers: TicketScene['headers'];
   legend?: {x:number; name:string; index:number}[]; columns?: {x:number; w:number}[]; clashes?: readonly {a:string;b:string}[]; lanes: {
   id: string; index: number; top: number; height: number; railOffset?: number; name: string; counts: number[];
-  chips: { x: number; y: number; text: string; state?: 'stop' | 'wait' }[];
+  chips: { x: number; y: number; w?: number; text: string; state?: 'stop' | 'wait' }[];
   cars: (NeonCar & { state: NeonState; trailWorking?: boolean; partId: string; titleText: string; signalId?: string; signalTitle?: string;
     selected: boolean; answered: boolean; held: boolean; unsure: string; stopAt?: number;
     feetX: number; rider?: FleetCar['rider']; next?: FleetCar['next'] })[]

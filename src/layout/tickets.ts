@@ -623,7 +623,7 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
       if (counted.length) {
         const waiting = counted.reduce((first, ticket) => priority.get(ticket.id)! < priority.get(first.id)! ? ticket : first)
         const state = waitColor(priority.get(waiting.id)!)
-        const chip = { x:chipX, y:chipY, text:w.overflowCount(counted.length), ...(state ? { state } : {}) }
+        const chip = { x:chipX, y:chipY, w:chipRoom-R.chipGap, text:w.overflowCount(counted.length), ...(state ? { state } : {}) }
         lane.chips.push(chip)
         parts.push({ id:folded ? `more:${col}` : `more:${partId(row.id)}:${col}`, parent, kind:'label',
           box:{ x:chip.x-chipRoom+R.chipGap, y:chip.y-R.chipHitRise, w:chipRoom-R.chipGap, h:R.chipHitHeight },

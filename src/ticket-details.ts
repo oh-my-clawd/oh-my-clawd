@@ -5,7 +5,7 @@ import { fitPackedFacts, labelFactsControls, ownTitleRow, placeFactsSheet, type 
 import { textAdvance, textWidth } from './layout/text-width.ts'
 import { carFacts, type FleetCar, type FleetLane, type TicketScene } from './layout/tickets.ts'
 import { raceSignalPose, ticketLanePartId } from './ticket-geometry.ts'
-import { ageAgo, captionLimits, decisionCard, ellipsis, overflowCount, overlayPaddingPx, raceCar, ticket as ticketWords, ticketBand, ticketCard, ticketFacts, ticketFold, ticketLane, ticketName, ticketReplay, ticketSignal, ticketTab } from './words.ts'
+import { age, ageAgo, askLinkLabel, captionLimits, decisionCard, ellipsis, overflowCount, overlayPaddingPx, raceCar, tallCard, ticket as ticketWords, ticketBand, ticketCard, ticketFacts, ticketFold, ticketLane, ticketName, ticketReplay, ticketSignal, ticketTab } from './words.ts'
 import type { Box, Scene } from '../types/scene.ts'
 import type { Ticket, TicketWorkers } from '../types/tickets.ts'
 import type { Decision } from '../types/yard.ts'
@@ -41,6 +41,8 @@ type View = { offset: number; rows: number }
 type TicketDetails = TicketFactsDetails & { livePill?: true }
 export type TicketCardInput = {
   cell: Cell; facts: TicketDetails; controls: readonly FactsControl[]; view?: View; note?: string; anchor?: string;
+  /** T469: whether the tall card has a place on these pictures, drawn with the picked lane's track where it is. If not, today's card is drawn. */
+  tall?: (pictures: TicketPicture[], paneHeight: number) => boolean;
 }
 export type TicketAnswerSheet = 'answer' | 'fallback'
 
@@ -81,25 +83,124 @@ export function wrapTicketDetailLine(line: string, columns: number, cell: number
   return rows
 }
 
-type DetailRow = { key: string; text: string; tone?: 'muted' | 'footnote'; bold?: boolean; answer?: string; ticket?: string; ink?: string }
+export type DetailRow = { key: string; text: string; tone?: 'muted' | 'footnote'; bold?: boolean; answer?: string; ticket?: string; ink?: string }
 
-export function ticketOverlayRows(ticket: Ticket, facts: TicketDetails, lane: string, at: number, wait?: Decision): DetailRow[] {
-  const separator = ticketFacts.factSeparator
-  const age = facts.age.replace(/^,\s*/, '')
+/** The Details rows. `tall` (T469) gives every answer a line, with or without an outcome, and the pill row after them. */
+export function ticketOverlayRows(ticket: Ticket, facts: TicketDetails, lane: string, at: number, wait?: Decision, tall = false): DetailRow[] {
   const rows: DetailRow[] = [
     { key: 'title', text: `${facts.number} ${facts.title}`, bold: true },
-    { key: 'facts', text: [lane, facts.stage, age, facts.cardLead].filter(Boolean).join(separator), tone: 'muted' },
+    { key: 'facts', text: ticketTab.factsLine(lane, facts.stage, age(Math.max(0, at - ticket.stageSince), 'long'), facts.ownerName), tone: 'muted' },
   ]
   if (ticket.why?.trim()) rows.push({ key: 'why', text: ticket.why, tone: 'muted' })
   if (wait) {
     rows.push({ key: 'question', text: wait.title, bold: true })
-    for (const { answer, what } of outcomeRows({ ...wait, options: wait.options ?? [], inChat: false })) {
-      rows.push({ key: `outcome:${answer}`, text: answer + ticketWords.arrow + what, answer })
+    const answers = tall ? (wait.options ?? []).map(answer => ({ answer, what: wait.outcomes?.[answer]?.trim() }))
+      : outcomeRows({ ...wait, options: wait.options ?? [], inChat: false })
+    for (const { answer, what } of answers) {
+      rows.push({ key: `outcome:${answer}`, text: what ? answer + ticketWords.arrow + what : answer, answer })
     }
-    rows.push({ key: 'asked', text: ticketWords.asked(ageAgo(at - wait.since), wait.askedByName), tone: 'footnote' })
   }
+  if (tall) rows.push({ key: 'pills', text: '' })
+  if (wait) rows.push({ key: 'asked', text: ticketWords.asked(ageAgo(at - wait.since), wait.askedByName), tone: 'footnote' })
   if (facts.folder) rows.push({ key: 'folder', text: ticketTab.folder(facts.folder), tone: 'footnote' })
   return rows
+}
+
+/** T469: the tall card, in pane pixels and cells. Its rows start at cell row `top`, one cell each; the frame has half a row above and below. */
+export type TallTicketCard = {
+  place: 'right' | 'left' | 'under' | 'above'; lane: number; frame: Box; left: number; top: number; columns: number; inset: number
+  rows: DetailRow[]; buttons: (FactsControl & { row: number; column: number; columns: number; y: number })[]
+  note?: { column: number; columns: number }; pointer: { x1: number; y1: number; x2: number; y2: number }
+}
+const tallDrops = ['folder', 'asked', 'why']
+
+/** T469: one card beside the picked car and its light. Nothing on the board moves; with no place, undefined (today's card then shows). */
+export function placeTallTicketCard(picture: TicketPicture, rows: DetailRow[], cell: Cell, pane: Box, protectedPills: readonly Box[],
+  controls: readonly FactsControl[], note?: string): TallTicketCard | undefined {
+  const target = picture.cardTarget
+  if (!target || target.folded) return undefined
+  const { width: dx, height: dy } = cell
+  const lift = (box: Box) => ({ ...box, y: box.y + picture.top })
+  const paint = paintBoxes(picture.scene, target.car, target.shift, true)
+  const hull = lift(paint.sideTargets[0]!), sides = paint.sideTargets.map(lift)
+  const anchorX = Math.min(...sides.map(box => box.x)), anchorY = Math.min(...sides.map(box => box.y))
+  const anchor = { x: anchorX, y: anchorY, w: Math.max(...sides.map(rightOf)) - anchorX, h: Math.max(...sides.map(bottomOf)) - anchorY }
+  const obstacles = [{ x: pane.x, y: 0, w: pane.w, h: dy }, ...protectedPills, ...paint.boxes.map(lift)]
+  const columns = decisionCard.columns, inset = 1 + Math.round(overlayPaddingPx / dx), w = columns * dx
+  const radius = ticketLane.radiusPx, gap = tallCard.standOff
+  const fits = (box: Box) => box.x >= pane.x && rightOf(box) <= rightOf(pane) && box.y >= pane.y && bottomOf(box) <= bottomOf(pane) &&
+    obstacles.every(obstacle => !meets(box, obstacle)) && boxGap(box, anchor) >= tallCard.minStandOff
+  const frameAt = (x: number, top: number, count: number) => ({ x, y: (top - .5) * dy, w, h: (count + 1) * dy })
+  const midY = hull.y + hull.h / 2
+  const pointerOf = (place: TallTicketCard['place'], frame: Box) => {
+    if (place === 'right' || place === 'left') {
+      if (midY < frame.y + radius || midY > bottomOf(frame) - radius) return undefined
+      return place === 'right' ? { x1: frame.x, y1: midY, x2: rightOf(hull), y2: midY } : { x1: rightOf(frame), y1: midY, x2: hull.x, y2: midY }
+    }
+    const x = clamp(hull.x + hull.w / 2, frame.x + radius, rightOf(frame) - radius)
+    if (x < hull.x || x > rightOf(hull)) return undefined
+    return place === 'under' ? { x1: x, y1: frame.y, x2: x, y2: bottomOf(hull) } : { x1: x, y1: bottomOf(frame), x2: x, y2: hull.y }
+  }
+  const placed = cardButtons(controls, dx)
+  let kept = rows
+  for (let drop = 0; drop <= tallDrops.length; drop++) {
+    if (drop) kept = kept.filter(row => row.key !== tallDrops[drop - 1])
+    const fitted = fitDetailRows(kept, columns - 2 * inset, cell)
+    const count = fitted.length
+    const firstRow = Math.ceil(pane.y / dy + .5), lastRow = Math.floor(bottomOf(pane) / dy - .5) - count
+    // Beside the car the card starts level with it and steps away a row at a time; on the right and under it snaps away from the car.
+    const near = Math.ceil(anchor.y / dy + .5)
+    const sideRows = Array.from({ length: Math.max(0, lastRow - firstRow + 1) }, (_, i) => firstRow + i)
+      .sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b)
+    const across = Math.floor(clamp(anchor.x, pane.x, rightOf(pane) - w) / dx) * dx
+    const places: [TallTicketCard['place'], number, number[]][] = [
+      ['right', Math.ceil((rightOf(anchor) + gap) / dx) * dx, sideRows],
+      ['left', Math.floor((anchor.x - gap - w) / dx) * dx, sideRows],
+      ['under', across, [Math.ceil((bottomOf(anchor) + gap) / dy + .5)]],
+      ['above', across, [Math.floor((anchor.y - gap - (count + 1) * dy) / dy + .5)]],
+    ]
+    for (const [place, x, tops] of places) {
+      for (const top of tops) {
+        const frame = frameAt(x, top, count)
+        const pointer = fits(frame) ? pointerOf(place, frame) : undefined
+        if (!pointer) continue
+        const left = x / dx, pillRow = top + fitted.findIndex(row => row.key.startsWith('pills'))
+        const buttons = placed.buttons.map(button => ({ ...button, row: pillRow, column: button.column + left + inset, y: pillRow * dy }))
+        const noteColumn = left + inset + placed.width + (placed.width ? ticketFacts.columnGap : 0)
+        const noteColumns = left + columns - inset - noteColumn
+        return { place, lane: target.car.lane, frame, left, top, columns, inset, rows: fitted, buttons, pointer,
+          note: note && noteColumns > 0 ? { column: noteColumn, columns: noteColumns } : undefined }
+      }
+    }
+  }
+}
+
+/** T469: the soft boxes of the card's answer lines (one box per answer, however many lines) and of the list's ticket rows, in pane pixels. */
+export function softRows(rows: readonly DetailRow[], top: number, cell: Cell) {
+  const spans: { key: string; y: number; h: number }[] = []
+  rows.forEach((row, index) => {
+    const key = row.ticket ?? (row.key.startsWith('outcome:') ? row.key.slice(0, row.key.lastIndexOf(':')) : undefined)
+    if (key === undefined) return
+    const last = spans.at(-1), y = (top + index) * cell.height
+    if (last?.key === key && last.y + last.h === y) last.h += cell.height
+    else spans.push({ key, y, h: cell.height })
+  })
+  return spans
+}
+
+/** Paint art given in pane pixels into one stage picture, hiding the car labels a target picture's card covers. */
+export function paintPaneArt(picture: CardPaint & { top: number }, art: string, covers?: Box) {
+  const local = `<g transform="translate(0 ${-(picture.top + picture.inset)})">${art}</g>`
+  const source = covers && picture.cardTarget ? hideCoveredLabels(picture, { ...covers, y: covers.y - picture.top }) : picture.source
+  if (source.length + local.length < sourceBudget) return { source: source.replace(/<\/svg>\s*$/, () => local + '</svg>') }
+  const { width, height } = picture
+  return { source, layer: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><g transform="translate(0 ${-picture.top})">${art}</g></svg>` }
+}
+
+/** The hover hints a card covers would show their tips over it, so they go while it is open. Boxes are in the hover's own pixels. */
+export function hoverOutside(hover: string, card: Box) {
+  return hover.replace(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"[^>]*pointer-events="all">[\s\S]*?<\/rect>\n?/g,
+    (hint, x: string, y: string, w: string, h: string) => meets({ x: +x, y: +y, w: +w, h: +h }, card) ? '' : hint)
 }
 
 function fitDetailRows(rows: DetailRow[], columns: number, cell: Cell) {
@@ -265,6 +366,11 @@ export function endTicketDetailRow(row: string, columns: number, cell: number): 
     marked = glyphs.join('').trimEnd() + ellipsis
   }
   return marked
+}
+
+/** T469: the tall card's pill row: the mock-up link when the ask has one, Undo while an answer is held, then Hide. */
+export function tallControls(link: boolean, holding: boolean): FactsControl[] {
+  return [...(link ? [{ label: askLinkLabel }] : []), ...(holding ? [{ label: ticketBand.undo }] : []), { label: ticketTab.hide }]
 }
 
 export function ticketControls(choices: readonly string[], selected: boolean, holding: boolean) {

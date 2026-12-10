@@ -449,6 +449,11 @@ export const ticketCard = {
     't-baton-up': [-3.6, -3.1, .658, 3.313],
   },
 } as const
+/** T469: the tall ticket card. It stands `standOff` px off the picked car and its light, never under `minStandOff` once snapped;
+ *  each answer is a soft box `answerInset` px in from the card's edge and `answerTrim` px shorter than its rows, white from `answerTop` to `answerBottom`,
+ *  with a 1 px cool edge at `answerEdgeOpacity` (glassPill's own; the held answer's amber edge, `heldEdgeOpacity`, replaces it). */
+export const tallCard = { standOff: 12, minStandOff: 8, answerInset: 8, answerTrim: 3, answerRadius: 6, answerTop: .1, answerBottom: .03,
+  answerEdgeOpacity: .5, heldEdgeOpacity: .8, pointerPx: 1, dotRadius: 3 } as const
 export const ticketLane = { top: 28, insetPx: 12, radiusPx: 10, edgePx: 1,
   sleeperY: 5, sleeperHeight: 1, nameX: 38, nameY: 52, nameSize: 12.5 } as const
 export const ticketWelcome = {
@@ -1291,8 +1296,8 @@ export const ticketSaid = {
   needsBranch: 'Not linked: link needs a branch name.',
   noSuchBranch: (branch: string) => `Not linked: there is no branch "${branch}" here. Cut it first, then link it.`,
   unknownStage: (word: string) => `Not moved: "${word}" is not a stage. The stages are idea, mock-up, approved, building, review, live.`,
-  noIdentity: 'Not done: this chat has not loaded the mod yet. Type /clawd in this chat first, then try again.',
-  repoNotRead: "Not done: the mod has not read this chat's folder as a Git repository. Type /clawd in this chat first, then try again.",
+  noIdentity: "Not done yet: the mod is still finding this chat's id. Make the same call again in a few seconds. If it fails twice more, tell the orchestrator at once which ticket and branch you work on; it links them for you.",
+  repoNotRead: "Not done: the mod has not read this chat's folder as a Git repository. Type /clawd in this chat first, then try again. If you can't type it, tell the orchestrator at once which ticket and branch you work on; it links them for you.",
   sweepFolderChanged: "Not done: this chat's folder changed during the sweep. Nothing was written. Try again.",
   notWritten: 'Not done: the ticket log could not be written. Say it in the chat instead.',
   noRepo: "Not done: this chat's folder is not a Git repository the mod can read. Open a readable Git repository and try again.",
@@ -1557,8 +1562,11 @@ export const ticketTab = {
     const plain = [`${t.id} ${t.title}${facts}`, lead, t.waits, unsure?.lead, unsure?.text]
       .filter(part => part !== undefined).join(' ')
     return { number: t.id, title: t.title, cardTitle: shortTicketTitle(t.title), stage, age: `, ${t.age}`,
-      cardLead: leadName, folder: t.branch, facts, lead, question: t.waits, unsure, plain }
+      cardLead: leadName, ownerName: t.lead ?? t.owner, folder: t.branch, facts, lead, question: t.waits, unsure, plain }
   },
+  /** T469: the card's facts line, "Look · Mock-up · 2 min · Designer Hazel Clawd" (the stage with a capital first letter). */
+  factsLine: (lane: string, stage: string, age: string, owner?: string) =>
+    [lane, stage.charAt(0).toUpperCase() + stage.slice(1), age, owner].filter(part => part?.trim()).join(ticketFacts.factSeparator),
   /** The status line's own word (0.9.4): it only puts the line away; the ticket stays (it looked like it might close the ticket accidentally). The answer card keeps `ticket.close`. */
   hide: 'Hide',
   answer: 'Answer',
@@ -1684,7 +1692,7 @@ export const transcriptLimits = { chunkBytes: 128 * 1024, recordBytes: 2 * 1024 
 export const seenForMs = 90_000
 export const hiddenStoreCheckMs = 15_000
 export const sessionsCheckMs = 120_000
-export const identityLimits = { waitMs: 3_000, retryMs: 300_000, appReads: 12 } as const
+export const identityLimits = { waitMs: 10_000, retryMs: 300_000, appReads: 12 } as const
 export const heartbeatWriteMs = 1000
 export const heartbeatTimerGraceMs = 2000
 export const setupLaneLimit = 3
@@ -1757,12 +1765,13 @@ export const ticketPaneRoom = (room?: number): number | undefined => room === un
 export const captionFits = (boardPx: number, paneRoom?: number): boolean => paneRoom === undefined || boardPx + captionLimits.height <= paneRoom
 /** T129: room a scrolling Log leaves at the right for the scroll bar, so its pills never sit under it. */
 export const logScrollGutterPx = 16
-export const RULES_VERSION = 9
+export const RULES_VERSION = 10
 export const rules = [
   'The lead plans and asks the person. Each lead owns one part. Review checks before a merge. Helpers do the building.',
   'Building goes to the cheapest helper that can do it. One piece of work, one ticket, one branch. Chats stay short.',
   "Review, then merge. A release is a numbered version. Going live always needs the person's Yes.",
   'Take a ticket before you change files (ticket take); a helper that edits works under one too, and every brief or start card names it. Every ticket sits in the lane that fits its work.',
+  "A ticket with a working builder is always taken and linked to its branch. If the builder's chat can't use the ticket tool, it tells the orchestrator at once with the ticket and branch, and the orchestrator links it in the same turn.",
   'A helper commits early on its branch and runs in the foreground where it can, so the board can show it.',
   'Anything waiting on the person goes on the board in the same turn, as a question card or an ask; the mod shows it.',
   "An ask about a mock-up or other artifact puts its link in the ask's link field, so it opens from the ticket.",

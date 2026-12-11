@@ -22,7 +22,7 @@ import { TICKET_STAGES } from '../types/tickets.ts'
 import { ticketLanePartId, ticketPartId } from '../src/ticket-geometry.ts'
 import { colors } from '../src/draw/looks.ts'
 import { stepLength } from '../src/draw/motion.ts'
-import { crewLayout, crewOf, unmannedWords } from '../src/layout/crew.ts'
+import { crewFooter, crewLayout, crewNamesRead, crewOf, unmannedWords } from '../src/layout/crew.ts'
 import { lookTurn } from '../src/layout/scene.ts'
 import { crewHover, drawCrew, seekCrewFades, seekCrewTravel } from '../src/draw/crew.ts'
 import { advanceLoops } from '../src/draw/life.ts'
@@ -86,7 +86,10 @@ function refreshTicketLoops(drawn: TicketDrawn, elapsed: number): TicketDrawn | 
 }
 
 const CREW='oh-my-clawd-crew'
-type CrewPicture = { chats: CrewChat[]; paneHeight: number } & (
+/** T492: the "+N more" the picture or the words end on, the chats it hides (waiting first) and, in a picture, where its words stand. */
+type CrewMore = { text: string; chats: CrewChat[]; box?: Box }
+const waitingFirst = (chats: CrewChat[]) => [...chats.filter(c => c.state === 'waiting'), ...chats.filter(c => c.state !== 'waiting')]
+type CrewPicture = { chats: CrewChat[]; paneHeight: number; more?: CrewMore } & (
   | { kind: 'svg'; source: string; hover:string; width: number; height: number; stops: Stop[]; nextAt?: number }
   | { kind: 'words'; lines: string[]; nextAt?: never }
 )
@@ -114,9 +117,10 @@ export function crewPaneFor(yard: Yard, slot: number, contexts?: ReadonlyMap<str
   const crew = crewOf(yard, contexts, flight?.home)
   // H9: Crew reserves only the bar; its own rows grow it. No tab keeps the six-lane Tickets height.
   const paneHeight = projectPaneMinHeight
-  if (slot >= crewLimits.minWidth) {
+  const layout = slot >= crewLimits.minWidth ? crewLayout(crew, slot, paneHeight) : undefined
+  // T492: a picture that would cut a chat's name to a few letters gives way to the words list, where every name is whole.
+  if (layout !== undefined && crewNamesRead(layout)) {
     if (now !== undefined) hearPane(yard,now)
-    const layout = crewLayout(crew, slot, paneHeight)
     const prior = now !== undefined && crewFrame?.repo === yard.repo.name && now >= crewFrame.at && now - crewFrame.at <= moveTimes.drawnAgo ? crewFrame : undefined
     // T154: a question leaving or an answer returning plays here as on Tickets and the Yard, in the same cue.
     const stops = [...(layout.root ? [layout.root] : []), ...layout.lines.flatMap(line => 'stops' in line ? line.stops : [])]
@@ -152,9 +156,14 @@ export function crewPaneFor(yard: Yard, slot: number, contexts?: ReadonlyMap<str
     const hover = crewHover(layout, flight?.onBar)
     if (source.length <= sourceBudget && hover.length <= sourceBudget) {
       const nextAt = Math.min(until > 0 ? until : Infinity, flight?.nextAt ?? Infinity, replayDue ?? Infinity)
+      const shown = new Set(stops.map(stop => stop.chat.id)), hidden = waitingFirst(crew.chats.filter(chat => !shown.has(chat.id)))
+      // The row a press takes over words on this baseline, as a stop's (register.tsx).
+      const note = layout.lines.find(line => line.kind === 'note'), footer = crewFooter(crew, layout), row = (baseline: number) => (Math.round(baseline / paneRowPx) - 1) * paneRowPx
+      const box = !layout.more || !hidden.length ? undefined : note ? { x: note.x - 4, y: row(note.labels[0]!.y), w: note.end - note.x + 4, h: paneRowPx }
+        : footer.more && { x: footer.more.x, y: row(footer.y + 4), w: footer.more.w, h: paneRowPx }
       const picture: CrewSvg = {
         kind: 'svg', source, hover, width: layout.width, height: layout.height, paneHeight, chats: crew.chats,
-        stops,
+        stops, ...(box ? { more: { text: crewWords.moreRows(layout.more), chats: hidden, box } } : {}),
         ...(Number.isFinite(nextAt) ? { nextAt } : {}),
       }
       if (now !== undefined) crewFrame = {sig,flight:flightKey,width:slot,at:now,paintedAt:now,travelAt:moved && travel ? travelAt : undefined,repo:yard.repo.name,picture,chats:new Map(crew.chats.map(c => [c.id,c])),
@@ -168,8 +177,9 @@ export function crewPaneFor(yard: Yard, slot: number, contexts?: ReadonlyMap<str
   const chats = crew.chats.slice(0, crewLimits.rows)
   const branches = crew.unmanned.slice(0, crewLimits.rows - chats.length)
   const more = crew.chats.length + crew.unmanned.length - chats.length - branches.length
+  const hidden = waitingFirst(crew.chats.slice(chats.length))
   return {
-    kind: 'words', chats, paneHeight,
+    kind: 'words', chats, paneHeight, ...(more && hidden.length ? { more: { text: crewWords.moreRows(more), chats: hidden } } : {}),
     lines: [
       ...branches.map(branch => [branch.branch, ...unmannedWords(branch)].join(words.separator)),
       ...(crew.chats.length || crew.unmanned.length ? [] : [crewWords.empty]),

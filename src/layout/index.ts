@@ -4,7 +4,7 @@ import type { PaneSize, Scene } from '../../types/scene.ts'
 import { metrics as m, stackedMetrics } from './metrics.ts'
 import { metricsAt } from './stretch.ts'
 import type { Metrics, StackedMetrics } from './stretch.ts'
-import { textAdvance, textWidth } from './text-width.ts'
+import { graphemes, textAdvance, textWidth } from './text-width.ts'
 import { sceneBuilder } from './scene.ts'
 import { critterAction, critterArt, leverGeometry } from './scene.ts'
 import type { TrainState } from './scene.ts'
@@ -54,7 +54,7 @@ export function nameplateWidth(title: string, git = false): number {
 function fitLabel(title: string, width: number, git: boolean): string {
   const advance = (s: string) => textAdvance(s,git?'git':'words',git?m.detail.normalWeight:m.train.titleWeight,git?m.train.gitTitleSize:m.train.titleSize)
   if (advance(title) <= width-m.train.titlePadding) return title
-  const chars = [...title]
+  const chars = graphemes(title)
   let lo=0, hi=chars.length
   while (lo<hi) {
     const mid=Math.ceil((lo+hi)/2)

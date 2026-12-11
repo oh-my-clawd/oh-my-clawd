@@ -46,6 +46,28 @@ The chat suggests lanes and the band asks **Assemble this crew?** Choose **Assem
 
 Change your choices later in **Crew → Set-up**. If `tracks.json` or `signalbox.tracks.json` already defines lanes, the band uses them and skips the guide.
 
+A minimal `tracks.json` in the repository root with two lanes (`branch` is a name prefix, `uat` the staging branch, `tag` the release tag prefix):
+
+```json
+{
+  "tracks": [
+    { "name": "Website", "branch": "web/", "uat": { "branch": "web-staging" }, "tag": "web-v" },
+    { "name": "Server", "branch": "api/", "uat": null, "tag": "api-v" }
+  ]
+}
+```
+
+## Commands
+
+- `/clawd` opens the pane.
+- `/clawd tickets [on|off]` lists the tickets, or switches them on or off.
+- `/clawd go|later|no <ticket>` answers a waiting decision from the keyboard.
+- `/clawd party` plays a made-up repository; type it again to stop.
+- `/clawd snap [remark]` saves a snap of the pane.
+- `/clawd replay` replays recent work.
+- `/clawd feedback` prints links to report a problem or an idea.
+- `/clawd help` lists these.
+
 ## How this happened
 
 Everyone fans out into sub-agents now, and why not? It is wonderful. You type one sentence, switch on Ultracode, and twelve little workers scatter in every direction at once. For a few glorious minutes you feel like a studio head. Then you spend the rest of the day chasing after them, asking who changed what and approving things you are fairly sure you already approved.

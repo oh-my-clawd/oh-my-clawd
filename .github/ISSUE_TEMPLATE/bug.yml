@@ -34,6 +34,12 @@ body:
     validations:
       required: true
   - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, in order, until it went wrong.
+      placeholder: "1. Open a new chat\n2. Type /clawd\n3. ..."
+  - type: textarea
     id: expected
     attributes:
       label: What you expected

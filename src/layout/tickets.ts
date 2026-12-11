@@ -12,7 +12,7 @@ import { metrics as m } from './metrics.ts'
 import { seatFoot } from '../caption.ts'
 import { raceSignalBox, raceSignalPose, ticketLanePartId, ticketPartId as partId, ticketSlice } from '../ticket-geometry.ts'
 import { critterArt, sceneBuilder } from './scene.ts'
-import { fitLabel, raceFeet, raceLettering, textAdvance } from './text-width.ts'
+import { fitLabel, graphemes, raceFeet, raceLettering, textAdvance } from './text-width.ts'
 import * as w from '../words.ts'
 import { chatLabel, riderAskSince, shortName } from '../decisions.ts'
 import { decisionForTicket, keptLiveTickets, orchestratorName, ticketAttention } from '../tickets.ts'
@@ -51,7 +51,7 @@ const NO_LANE = ''
 function fit(value: string, room: number, size: number, weight: number, mono = false): string {
   const face = mono ? 'git' : 'words'
   if (textAdvance(value, face, weight, size) <= room) return value
-  const chars = [...value]
+  const chars = graphemes(value)
   let low = 0, high = chars.length
   while (low < high) {
     const n = Math.ceil((low+high)/2)

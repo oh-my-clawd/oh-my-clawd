@@ -23,6 +23,7 @@ export const thresholds = {
   gitReadTimeoutMs: 8_000,
   refreshStuckMs: 30_000, // T214: a git refresh still pending by now is left behind.
   scratchKeepMs: 7 * 24 * 60 * 60 * 1000, // T480: a chat's scratch git folder in the temp folder older than this is swept away.
+  scratchSweepMax: 10, // T491: removals per load; a long run of deletes made the engine flag the mod as a runaway plugin.
 
 } as const
 
@@ -214,6 +215,21 @@ export const partyWords = {
   helpers: ['Tester Pickle Clawd', 'Scribe Noodle Clawd', 'Gardener Turnip Clawd', 'Guard Pretzel Clawd', 'Medic Muffin Clawd', 'Launchmaster Waffle Clawd', 'Janitor Sprinkle Clawd'],
   tickets: ['One more round', 'Blow up the balloons', 'Feed the Clawds', 'Fix the thing', 'Draw a logo', 'Find the missing semicolon'],
 } as const
+
+/** `/clawd help`, and the reply to a word /clawd does not know. */
+export const helpWords = {
+  command: 'help',
+  said: [
+    '/clawd commands:',
+    '/clawd  open the pane',
+    '/clawd tickets [on|off]  list the tickets, or switch them on or off',
+    '/clawd go|later|no <ticket>  answer a waiting decision',
+    '/clawd party  play a made-up repository (again to stop)',
+    '/clawd snap [remark]  save a snap of the pane',
+    '/clawd replay  replay recent work',
+    '/clawd feedback  links to report a problem or an idea',
+  ].join('\n'),
+}
 
 /** T461: `/clawd feedback` prints links to the public issue forms (.github/ISSUE_TEMPLATE); the mod fetches and sends nothing. */
 export const feedbackWords = {
@@ -1084,6 +1100,17 @@ export const press = {
   clash: (title: string) => `${title} Press to copy this clash as one line.`,
 } as const
 
+/** T492 (P49): what a screen reader says for an unseen press over a picture, where the drawing holds the words. None of it is drawn. */
+export const pressNames = {
+  ticket: (name: string) => `${name}: show its card`,
+  waits: (name: string) => `${name}: show what it waits on`,
+  list: 'Show the tickets this count hides',
+  closeList: 'Close the list',
+  chats: (count: string) => `${count}: show the chats it hides`,
+  clash: (a: string, b: string) => `Copy the clash between ${a} and ${b} as one line`,
+  decision: (title: string) => `${title}: answer`,
+} as const
+
 /** T93: an MCP tool's name as words ("mcp__ccd_session_mgmt__archive_session" is "Archive session"); a built-in tool keeps its name. */
 export function toolName(tool: string): string {
   const own = /^mcp__.+?__(.+)$/.exec(tool)?.[1]
@@ -1896,6 +1923,9 @@ export const crewLimits = {
   helpers: 3, helperTitleChars: 64, tools: 5, usageCheckMs: sessionsCheckMs,
   usagePercentMax: 100, svgHeight: 280, minWidth: 540,
   rows: 12, branchAgeMs: thresholds.dayMs, chatAgeMs: thresholds.dayMs, rowAir: 4,
+  /** T492: the least room (px) a drawn chat's name keeps under 1000 px ("Engineer…"): a chat short of it starts its own row under its
+   *  starter, then the root's text gives way. A name cut below `nameLetters` letters turns the pane into the words list. */
+  nameRoom: 56, nameLetters: 5,
   /** T153: a role's thing is drawn this many times its size, grown about this point of the figure (grid units). */
   heldScale: 2, heldAnchor: [0.5, 3.5],
   /** T154: the stop's roof for the trip (`roofMove`): how far the landing strip starts left of the figure, how wide it is, and the clear room to its left. */

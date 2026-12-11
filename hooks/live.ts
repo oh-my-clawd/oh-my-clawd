@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import type { Yard } from '../types/yard.ts'
 import { readOnlyGitEnv, settlesWithin, type Io, type GitRun } from '../src/git/run.ts'
-import { linesOf } from '../src/git/parse.ts'
+import { linesOf, tellPlatform } from '../src/git/parse.ts'
 import { ancestorsOf, isInsideAny, newCache, readGit, type Cache, type GitRead, type ReadFailed } from '../src/git/read.ts'
 import { readTicketCommits, type TaggedTips, type TicketHistory } from '../src/git/ticket-history.ts'
 import { buildYard, failedYard, firstStartOf, yardEvents } from '../src/model.ts'
@@ -175,14 +175,23 @@ export async function dropScratch($: EngineInterface): Promise<void> {
 const scratchName = /^oh-my-clawd-([0-9a-z]{8})[0-9a-z]{0,6}$/
 let scratchSwept = false
 
+/** Only a folder shaped like the bare repository `git init --bare` makes here (a HEAD file and an objects folder) is ours. */
+async function isScratchShaped($: EngineInterface, folder: string): Promise<boolean> {
+  try {
+    await Promise.all([$.fs.stat(`${folder}/HEAD`), $.fs.stat(`${folder}/objects`)])
+    return true
+  } catch { return false }
+}
+
 /** T480: removes scratch folders left in the temp folder by chats that never ended cleanly. Best effort, once per load. */
 async function sweepScratch($: EngineInterface, root: string): Promise<void> {
   if (scratchSwept) return
   scratchSwept = true
   const listings: (readonly string[])[] = [
     ['cmd', '/d', '/c', 'dir', '/b', '/ad', `${root.replace(/\//g, '\\')}\\oh-my-clawd-*`],
-    ['ls', '-1', '--', root],
+    ['ls', '-1p', '--', root], // -p marks folders with a slash; files are skipped below.
   ]
+  let removed = 0
   for (const argv of listings) {
     let said: string
     try {
@@ -190,11 +199,17 @@ async function sweepScratch($: EngineInterface, root: string): Promise<void> {
       if (ran.exitCode !== 0) continue
       said = ran.stdout
     } catch { continue }
-    for (const name of said.split(/\r?\n/).map(line => line.trim())) {
-      // Name and age are checked right before each delete, so nothing else in the temp folder is ever touched.
+    const isListing = argv[0] === 'ls'
+    for (const line of said.split(/\r?\n/).map(line => line.trim())) {
+      if (isListing && !line.endsWith('/')) continue // A file, not a folder.
+      const name = isListing ? line.slice(0, -1) : line
+      // Name, age and shape are checked right before each delete, so nothing else in the temp folder is ever touched.
       const stamp = scratchName.exec(name)?.[1]
       const made = stamp === undefined ? NaN : parseInt(stamp, 36)
-      if (Number.isFinite(made) && Date.now() - made > thresholds.scratchKeepMs) await removeScratchFolder($, `${root}/${name}`)
+      if (Number.isFinite(made) && Date.now() - made > thresholds.scratchKeepMs && await isScratchShaped($, `${root}/${name}`)) {
+        await removeScratchFolder($, `${root}/${name}`)
+        if (++removed >= thresholds.scratchSweepMax) return // The rest wait for later loads.
+      }
     }
     return
   }
@@ -376,7 +391,14 @@ async function chatFolder($: EngineInterface): Promise<string | undefined> {
   try { return await $.session.cwd() ?? '' } catch { return undefined }
 }
 
+/** Engine-loaded code has no `process`: learn the platform once, for path folding. A refusal keeps folding, as before. */
+let platformLearned: Promise<void> | undefined
+function learnPlatform($: EngineInterface): Promise<void> {
+  return platformLearned ??= (async () => { try { tellPlatform((await $.session.info())?.platform) } catch {} })()
+}
+
 async function readOnce($: EngineInterface, force: boolean, run: number): Promise<void> {
+  await learnPlatform($)
   const reset = logReset
   const identity = identitySession
   const folder = await chatFolder($)
@@ -935,6 +957,7 @@ async function heartbeatSessionIsCurrent($: EngineInterface, id: string, generat
 
 /** The user's .claude folder: where the mod itself is installed, else the home folder the host names. */
 async function claudeDir($: EngineInterface): Promise<string | undefined> {
+  await learnPlatform($)
   claudeAt ??= await findClaudeDir($)
   // #10: a CLAUDE_CONFIG_DIR inside the watched checkout, its git folder or a worktree would put the mod's writes in the repository.
   const read = held?.read
@@ -1287,8 +1310,18 @@ async function beatFolder($: EngineInterface, repo = repoOfHeld()): Promise<stri
   if (repo === undefined) return undefined
   const dir = await claudeDir($)
   if (dir === undefined) return undefined
-  return `${dir}/oh-my-clawd/${repoKey(repo.common)}`
+  const fresh = `${dir}/oh-my-clawd/${repoKey(repo.common)}`
+  const old = `${dir}/oh-my-clawd/${repoKey(repo.common, 'win32')}`
+  if (fresh === old) return fresh
+  // Case-sensitive systems used to key on the lowercased path: keep an existing store found there.
+  const known = storeChoice.get(fresh)
+  if (known !== undefined) return known
+  const pick = await namesIn($, fresh) === undefined && await namesIn($, old) !== undefined ? old : fresh
+  storeChoice.set(fresh, pick)
+  return pick
 }
+
+const storeChoice = new Map<string, string>()
 
 /** Moves a file over another in one step, so a reader never sees half of it. */
 async function moveOver($: EngineInterface, from: string, to: string): Promise<boolean> {
@@ -2449,8 +2482,8 @@ async function deliverAnswers($: EngineInterface, repo: Repo): Promise<void> {
           : claimedDeliveryMessage(wait, press, held?.yard?.decisions ?? [])
         if (message === undefined) continue
         const landed = (wait?.deliveryTries ?? 0) > 1 ? await landedHere($, message, press.at) : false
-        if (landed === undefined) continue
-        const sent = landed ? 'sent' : await submitAnswer($, message, repo)
+        // T494: a transcript that cannot be checked leaves the earlier try unclear, so it never sends again and stops at the cap.
+        const sent = landed === undefined ? 'unclear' : landed ? 'sent' : await submitAnswer($, message, repo)
         if (sent !== 'sent') {
           if (sent === 'unclear' && (wait?.deliveryTries ?? 0) >= thresholds.unclearDeliveryTries) {
             finished = await appendLog($, [{ ...claim, kind: 'delivery-failed' }], now, repo)
@@ -2496,11 +2529,11 @@ async function landedHere($: EngineInterface, text: string, since: number): Prom
   try {
     const reported = transcriptAt !== undefined
     const path = await ownTranscriptPath($)
-    if (path === undefined) return false
+    // T494: an unknown transcript, or an inferred path that is not there, cannot show the earlier try.
+    if (path === undefined) return
     if (!reported) {
-      // An inferred transcript path may never have existed.
       try { await $.fs.stat(path) } catch (error) {
-        if (missingStoreFile(error)) return false
+        if (missingStoreFile(error)) return
       }
     }
     const landed = await scanTranscript($, { kind: 'landed', path, text, since })
@@ -3129,6 +3162,7 @@ export async function ticketCommand($: EngineInterface, args: string): Promise<s
   if (command === undefined) return undefined
   try {
     if (command.kind === 'usage') return ticketTyped.usage
+    if (partyOn()) return partyWords.caption // Party touches nothing real.
     const repo = await currentRepo($)
     if (repo === undefined) return ticketSaid.noRepo
     if (command.kind === 'list') {

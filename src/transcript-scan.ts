@@ -94,9 +94,8 @@ export async function scanTranscript(request: TranscriptRequest): Promise<Transc
         else if (line === true || matches(line)) return true
       }
     } catch (error) {
-      const { code, syscall } = error as NodeJS.ErrnoException
-      if (code !== 'ENOENT' && syscall !== 'open' && syscall !== 'read') throw error
-      return false
+      // T494: only a file that is not there is a complete check; any other failure leaves delivery unknown.
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null
     }
     return inconclusive ? null : false
   }

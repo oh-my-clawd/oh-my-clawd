@@ -88,8 +88,9 @@ export async function renderReplay($: EngineInterface, state: ReplayState, id: s
     ...frame.pills.map(({ action, x, w }) => {
       const left = Math.round(x / cell), count = Math.round((x + w) / cell) - left
       return Box({ key: action, position: 'absolute', top: frame.pillY / paneRowPx, left, width: count, flexDirection: 'row',
+        // T492 (P49): the first press of each pill is named for its drawn word.
         children: Array.from({ length: count }, (_, col) =>
-          Button({ key: `${action}-${col}`, plain: true, label: NBSP, onPress: () => pressReplay($, state, active, action) })) })
+          Button({ key: `${action}-${col}`, plain: true, ...(col === 0 ? { label: replayWords.buttons[action], children: NBSP } : { label: NBSP }), onPress: () => pressReplay($, state, active, action) })) })
     }),
   ] })
 }

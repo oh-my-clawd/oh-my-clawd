@@ -6,6 +6,10 @@ import { ellipsis, neonLimits, raceCar } from '../words.ts'
 const measuredFace = (face: string) => face === 'git' ? 'Consolas' : face === 'words' ? 'Segoe UI' : face
 const advances = new WeakMap<object, Map<string,number>>()
 const nonspacingMarks = /[\p{Mn}\p{Me}]/gu
+const segmenter = new Intl.Segmenter()
+
+/** T492: a text's visible characters, so a cut never splits a flag, a joined emoji or an accent from its letter. */
+export const graphemes = (text: string): string[] => Array.from(segmenter.segment(text), part => part.segment)
 
 /** Advance widths plus adjacent-pair kerning, scaled from the measured 100 px. */
 export function textAdvance(text: string, face: string, weight: number, size: number) {
@@ -45,12 +49,12 @@ export function textWidth(text: string, face: string, weight: number, size: numb
   return advance + (left + right) * size / metrics.size
 }
 
-/** Fit a single line, keeping complete code points and the ellipsis inside the available width. */
+/** Fit a single line, keeping whole visible characters and the ellipsis inside the available width. */
 export function fitLabel(value: string, room: number, size: number, weight: number) {
   const fits = (text: string) => textWidth(text, 'words', weight, size) <= room
   if (fits(value)) return value
   if (!fits(ellipsis)) return ''
-  const chars = [...value]
+  const chars = graphemes(value)
   let lo = 0, hi = chars.length
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2)
@@ -73,7 +77,7 @@ export function neonTitle(title: string, natural: number, available: number): { 
   }
   const whole = fit(title, natural)
   if (whole) return whole
-  const chars = [...title]
+  const chars = graphemes(title)
   for (let end = chars.length - 1; end >= neonLimits.titleMinChars; end--) {
     if (/\s/u.test(chars[end - 1]) || !(/\s/u.test(chars[end]) || /[-/]/u.test(chars[end - 1]))) continue
     const text = chars.slice(0, end).join('') + ellipsis
@@ -89,7 +93,7 @@ function rollingNeonTitle(title: string, natural: number, available: number) {
   const room = Math.floor(available * 100) / 100
   let text = title, width = natural
   if (width * neonLimits.rollingTitleRatio > room) {
-    const chars = [...title]
+    const chars = graphemes(title)
     const minimum = neonLimits.rollingTitleMinChars
     let word = '', prefix = ''
     for (let i = 0; i < chars.length - 1; i++) {
@@ -138,7 +142,7 @@ export function neonLettering(car: { title: string; titleWidth: number; titleX: 
   const idX = narrow ? Math.max(0, Math.min(14, Math.floor(tagRoom - roofTagWidth(id)))) : reserveSignal ? 12 : 10
   let tag = id
   if (narrow && roofTagWidth(id) > tagRoom) {
-    const chars = [...id]
+    const chars = graphemes(id)
     do { chars.pop() } while (chars.length && roofTagWidth(chars.join('') + ellipsis) > tagRoom)
     tag = roofTagWidth(ellipsis) <= tagRoom ? chars.join('') + ellipsis : ''
   }

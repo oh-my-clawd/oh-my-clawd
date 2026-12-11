@@ -10,7 +10,7 @@ import { critterAction } from './scene.ts'
 import { bandOf, openWaits } from '../tickets.ts'
 import { isEmptyAgentBranch } from '../git/parse.ts'
 import { bandCard, captionLimits, crewLimits, crewWide, crewWords as cw, ellipsis, leadHat, noDrift, paneRowPx, thresholds, waitIsRed, words } from '../words.ts'
-import { textAdvance, textWidth } from './text-width.ts'
+import { graphemes, textAdvance, textWidth } from './text-width.ts'
 
 type CrewActor = Omit<Actor, 'seenAt'> & { seenAt?: number; context?: ChatContext }
 
@@ -236,7 +236,7 @@ const crewText = (s: string, size = 11.5, weight = 600, mono = false) => textAdv
 function fitCrewText(s: string, room: number, size = 11.5, weight = 600, mono = false): string {
   if (crewText(s, size, weight, mono) <= room) return s
   if (crewText(ellipsis, size, weight, mono) > room) return ''
-  const chars = [...s]
+  const chars = graphemes(s)
   let low = 0, high = chars.length
   while (high - low > 1) {
     const n = Math.floor((high + low) / 2)
@@ -400,12 +400,14 @@ export function crewLayout(crew: Crew, width: number, minHeight: number = crewLi
 
 function treeLayout(crew: Crew, width: number, minHeight: number): CrewLayout {
   if (width >= crewWide.minWidth && minHeight < crewWide.maxHeight) return alone(wideLaidOut(crew, width, minHeight))
-  let first = laidOut(crew, width, minHeight, 0)
+  const fit: Fit = { under: new Set(), rootRoom: Infinity }
+  let first = laidOut(crew, width, minHeight, 0, false, fit)
+  for (let pass = 0; pass <= crew.chats.length && refit(first, fit); pass++) first = laidOut(crew, width, minHeight, 0, false, fit)
   const stops = visibleStops(first)
   let expand = false
   if (stops.some(s => s.room < desiredNameRoom(s.chat))) {
     // Narrow chains share a line. Extend an upstream stop only if every downstream name still fits as before.
-    const wider = laidOut(crew, width, minHeight, 0, true)
+    const wider = laidOut(crew, width, minHeight, 0, true, fit)
     expand = visibleStops(wider).every((s, i) => {
       const name = s.labels[0]!.value, before = stops[i]!.labels[0]!.value
       return name === before || name === s.chat.name || name.length > before.length
@@ -414,7 +416,42 @@ function treeLayout(crew: Crew, width: number, minHeight: number): CrewLayout {
   }
   const labels = [...(first.root?.labels ?? []), ...first.lines.flatMap(line => 'labels' in line ? line.labels : line.stops.flatMap(stop => stop.labels))]
   const topmost = Math.min(...labels.map(label => label.y - (label.size ?? 11.5) * crewLimits.capHeight))
-  return alone(topmost >= crewLimits.topClear ? first : laidOut(crew, width, minHeight, Math.ceil(crewLimits.topClear - topmost), expand))
+  return alone(topmost >= crewLimits.topClear ? first : laidOut(crew, width, minHeight, Math.ceil(crewLimits.topClear - topmost), expand, fit))
+}
+
+/** T492: the chats that start their own row under their starter, and the most room the root's text may take. */
+type Fit = { under: Set<string>; rootRoom: number }
+const nameRoomOf = (s: Stop) => s.room - (s.labels.some(label => label.tone === 'here') ? crewHereWidth(s.chat) : 0)
+const shortName = (s: Stop) => nameRoomOf(s) < Math.min(crewLimits.nameRoom, crewText(s.chat.name))
+
+/** T492: a chat whose name would get less than `nameRoom` leaves its starter's row for one of its own under it; a row's first chat still
+ *  short of it takes the root's text room, down to the root's own. Says whether the fit changed, so the layout runs again. */
+function refit(layout: CrewLayout, fit: Fit): boolean {
+  const short = layout.lines.flatMap(line => 'stops' in line ? line.stops.map((stop, i) => ({ stop, own: i === 0 && line.from === undefined })) : [])
+    .filter(({ stop }) => shortName(stop))
+  const moving = short.filter(({ stop, own }) => !own && !fit.under.has(stop.chat.id))
+  for (const { stop } of moving) fit.under.add(stop.chat.id)
+  const root = layout.root
+  if (moving.length || !short.length || root === undefined) return moving.length > 0
+  const need = Math.max(...short.map(({ stop }) => crewLimits.nameRoom - nameRoomOf(stop)))
+  const room = Math.max(Math.ceil(crewLimits.nameRoom + crewHereWidth(root.chat)), root.room - Math.ceil(need))
+  if (room >= root.room) return false
+  fit.rootRoom = room
+  return true
+}
+
+/** The footer line at the picture's foot (T111 F1: never a zero), and where its "+N more" stands when no note row says it (T492). */
+export function crewFooter(crew: Crew, layout: CrewLayout): { text: string; y: number; more?: { x: number; w: number } } {
+  const more = layout.more && !layout.lines.some(line => line.kind === 'note') ? cw.moreRows(layout.more) : undefined
+  const before = [crew.gone > 0 && cw.gone(crew.gone), crew.staleBranches && cw.unmanned(crew.staleBranches)].filter(Boolean).join(words.separator)
+  const text = [before, more].filter(Boolean).join(words.separator), y = layout.height - 14
+  if (more === undefined) return { text, y }
+  return { text, y, more: { x: crewWide.footerText + (before ? crewText(before + words.separator, 11.5, 400) : 0), w: Math.ceil(crewText(more, 11.5, 400)) } }
+}
+
+/** T492: every drawn chat shows its whole name or `nameLetters` letters of it; else the pane shows the words list. */
+export function crewNamesRead(layout: CrewLayout): boolean {
+  return visibleStops(layout).every(({ chat, labels }) => labels[0]!.value === chat.name || graphemes(labels[0]!.value).length - 1 >= crewLimits.nameLetters)
 }
 
 /** T111 F4: the orchestrator alone stands at the left at mid-height, with one muted line to its right and no line over empty columns. */
@@ -426,17 +463,21 @@ function alone(layout: CrewLayout): CrewLayout {
   return { ...rest, root: { ...layout.root, labels: [...layout.root.labels, { value, x: layout.start, y: layout.middle + 4, tone: 'muted', size: captionLimits.font }] } }
 }
 
-function laidOut(crew: Crew, width: number, minHeight: number, drop: number, expand = false): CrewLayout {
+/** A fork's rail leaves its parent's row this far left of the fork's own stop. */
+const forkRun = 34
+
+function laidOut(crew: Crew, width: number, minHeight: number, drop: number, expand = false, fit?: Fit): CrewLayout {
   const root = crew.root
   const wantedRoom = (c: CrewChat, outside = false) => Math.max(natural(c, outside), expand ? desiredNameRoom(c) : 0)
-  const rootRoom = root === undefined ? 0 : Math.min(320, wantedRoom(root), Math.max(0, Math.floor(width / 2) - fixed(root)))
+  const rootRoom = root === undefined ? 0 : Math.min(fit?.rootRoom ?? Infinity, 320, wantedRoom(root), Math.max(0, Math.floor(width / 2) - fixed(root)))
   const joint = root === undefined ? 20 : 20 + fixed(root) + rootRoom - 12
   const start = joint + 60
   const children = new Map<string | undefined, CrewChat[]>()
   for (const c of crew.chats) if (!c.root) children.set(c.parent, [...(children.get(c.parent) ?? []), c])
 
   // CR6: a row is a chain, each chat started by the one before. A second child of a chat is a row of its own that forks from it.
-  type Chain = { kind: 'family' | 'stray'; chats: CrewChat[]; forks: Chain[]; parent?: Chain; at: number; y: number }
+  // T492: an `under` fork starts under its starter, not under the starter's next chat.
+  type Chain = { kind: 'family' | 'stray'; chats: CrewChat[]; forks: Chain[]; parent?: Chain; at: number; y: number; under: boolean }
   type Siding = { kind: 'unmanned'; branch: Unmanned; y: number }
   const firstOutside = (row: Chain, i: number) => row.kind === 'stray' && row.parent === undefined && i === 0
   // N11: the name lifts to make room for the small last line, and tool tiles can reach below the rail.
@@ -445,15 +486,18 @@ function laidOut(crew: Crew, width: number, minHeight: number, drop: number, exp
     : { above: Math.max(...row.chats.map((c, i) => 20 + crewLimits.labelPitch * (crewExtra(c, firstOutside(row, i)) ? 2 : 1))),
       below: row.chats.some(c => c.tools.length) ? 16 : -3 }
   const visited = new Set<string>()
-  function chain(first: CrewChat, kind: Chain['kind'], parent?: Chain, at = 0): Chain {
-    const row: Chain = { kind, chats: [first], forks: [], parent, at, y: 0 }
+  function chain(first: CrewChat, kind: Chain['kind'], parent?: Chain, at = 0, under = false): Chain {
+    const row: Chain = { kind, chats: [first], forks: [], parent, at, y: 0, under }
     visited.add(first.id)
     for (let c = first; ;) {
-      const [next, ...others] = (children.get(c.id) ?? []).filter(k => !visited.has(k.id))
+      const kids = (children.get(c.id) ?? []).filter(k => !visited.has(k.id))
+      const next = kids.find(k => !fit?.under.has(k.id)), starter = row.chats.length - 1
+      if (next !== undefined) {
+        visited.add(next.id)
+        row.chats.push(next)
+      }
+      for (const k of kids) if (k !== next && !visited.has(k.id)) row.forks.push(chain(k, kind, row, starter, !!fit?.under.has(k.id)))
       if (next === undefined) return row
-      visited.add(next.id)
-      row.chats.push(next)
-      for (const k of others) if (!visited.has(k.id)) row.forks.push(chain(k, kind, row, row.chats.length - 2))
       c = next
     }
   }
@@ -507,8 +551,8 @@ function laidOut(crew: Crew, width: number, minHeight: number, drop: number, exp
     }
     const stops: Stop[] = []
     const parent = item.parent && placed.get(item.parent)
-    let x = parent ? Math.min(parent.stops[item.at + 1]!.x, width - endPad - 60) : start, end = width - endPad - 14
-    const from: CrewFork | undefined = parent ? { of: parent.stops[item.at]!.chat.id, x: x - 34, y: parent.y, entry: x - 12 } : undefined
+    let x = parent ? Math.min(parent.stops[item.at + (item.under ? 0 : 1)]!.x + (item.under ? forkRun : 0), width - endPad - 60) : start, end = width - endPad - 14
+    const from: CrewFork | undefined = parent ? { of: parent.stops[item.at]!.chat.id, x: x - forkRun, y: parent.y, entry: x - 12 } : undefined
     item.chats.forEach((chat, at) => {
       const last = at === item.chats.length - 1
       const full = Math.max(0, width - endPad - x - fixed(chat))

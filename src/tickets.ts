@@ -114,10 +114,11 @@ export function parseTicketEvent(line: string): TicketEvent | undefined {
   }
 }
 
-/** Every session's file merged, oldest first; the same moment keeps file order. */
+/** Every session's file merged, oldest first. The same moment orders by writer, not by folder listing (T494); one writer keeps its line order. */
 export function mergeTicketLogs(files: readonly string[]): TicketEvent[] {
   const events = files.flatMap(file => file.split('\n').flatMap(line => (line.trim() === '' ? [] : [parseTicketEvent(line)].filter(one => one !== undefined))))
-  return events.map((one, at) => ({ one, at })).sort((a, b) => a.one.at - b.one.at || a.at - b.at).map(row => row.one)
+  return events.map((one, at) => ({ one, at })).sort((a, b) => a.one.at - b.one.at ||
+    (a.one.by.session === b.one.by.session ? a.at - b.at : a.one.by.session < b.one.by.session ? -1 : 1)).map(row => row.one)
 }
 
 /** The next free id, from a fresh read: T1, then one past the highest. */
@@ -714,11 +715,14 @@ export function commandOf(args: string): Command | undefined {
   return undefined
 }
 
-/** The offered answer a typed word stands for: the whole label, its first word or letter (`A` for "A · Signal box"). */
-export function optionFor(options: readonly string[], said: string): string | undefined {
+/** The offered answer a typed word stands for: the whole label, its first word or letter (`A` for "A · Signal box"); null when that first word starts more than one (T494). */
+export function optionFor(options: readonly string[], said: string): string | null | undefined {
   const word = said.trim().toLowerCase()
   if (word === '') return undefined
-  return options.find(one => one.toLowerCase() === word) ?? options.find(one => one.toLowerCase().split(/[\s·:.\-–—]+/)[0] === word)
+  const exact = options.find(one => one.toLowerCase() === word)
+  if (exact !== undefined) return exact
+  const starts = options.filter(one => one.toLowerCase().split(/[\s·:.\-–—]+/)[0] === word)
+  return starts.length > 1 ? null : starts[0]
 }
 
 export type Plan =
@@ -738,18 +742,22 @@ export function planAnswer(verb: 'go' | 'later' | 'no', ticket: Ticket, arg?: st
     return ticket.stage === 'idea' ? { kind: 'idea' } : { kind: 'refuse', said: ticketTyped.nothingOpen(ticket.id, 'go on') }
   }
   const options = waits.options
+  const which: Plan = { kind: 'refuse', said: ticketTyped.whichAnswer(ticket.id, options) }
   if (verb === 'later' || verb === 'no') {
     const word = verb === 'later' ? 'Later' : 'No'
-    return { kind: 'decision', decision: waits.decision, choice: optionFor(options, word) ?? word }
+    const found = optionFor(options, word)
+    return found === null ? which : { kind: 'decision', decision: waits.decision, choice: found ?? word }
   }
   if (arg !== undefined && arg.trim() !== '') {
     const found = optionFor(options, arg)
+    if (found === null) return which
     return found === undefined ? { kind: 'refuse', said: ticketTyped.noSuchAnswer(ticket.id, arg.trim(), options) } : { kind: 'decision', decision: waits.decision, choice: found }
   }
   const go = optionFor(options, 'Go')
-  if (go !== undefined) return { kind: 'decision', decision: waits.decision, choice: go }
+  if (typeof go === 'string') return { kind: 'decision', decision: waits.decision, choice: go }
+  // A tie on Go leaves at least two forward options, so it asks which.
   const forward = options.filter(one => !/^(later|no)\b/i.test(one))
-  return forward.length === 1 ? { kind: 'decision', decision: waits.decision, choice: forward[0] as string } : { kind: 'refuse', said: ticketTyped.whichAnswer(ticket.id, options) }
+  return forward.length === 1 ? { kind: 'decision', decision: waits.decision, choice: forward[0] as string } : which
 }
 
 /** The facts an answer to a ticket's decision writes into the ticket log. */

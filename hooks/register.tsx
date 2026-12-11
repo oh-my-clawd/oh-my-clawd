@@ -1,6 +1,6 @@
 import type { BoxProps, ButtonProps, Register, RenderElement } from 'claude-code'
 import { readNoticeLines } from '../src/model.ts'
-import { ageAgo, feedbackWords, answering, askLink, bandCard, bandColumns, clashCopy, decisionCard, hoverAlt, mod, paneRowPx, partyWords, reviewRowLabel, SNAP_SAID_MS, snapWords, ticket as ticketWords, ticketBand, ticketTab, yardSide } from '../src/words.ts'
+import { ageAgo, feedbackWords, answering, askLink, bandCard, bandColumns, clashCopy, decisionCard, helpWords, hoverAlt, mod, paneRowPx, partyWords, reviewRowLabel, SNAP_SAID_MS, snapWords, ticket as ticketWords, ticketBand, ticketTab, yardSide } from '../src/words.ts'
 import { sideYardOneBranchRows, type YardPill } from '../src/layout/yardmap.ts'
 import { remarkOf } from '../src/snaps.ts'
 import { isGitWrite, movesHead } from '../src/untracked.ts'
@@ -15,7 +15,7 @@ import { bandCueFor, bandFrameRows, bandGaugeRows, bandMode, bandPictures, bandR
 import { bandVisibility } from './band-visibility.ts'
 import { backgroundHeard, callEnded, callStarted, classify, loopEnded, turnEnded, turnStarted } from '../src/events.ts'
 import { ASK_SCHEMA, CLOSE_SCHEMA } from '../src/decisions.ts'
-import { carSpotBox, CELL, clashSpots, menuOf, NBSP, nextWaiting, outcomeRows, pillButtonBox, rowsOf, spacesFor, spotsOf, ticketListSpots, ticketOf, ticketPlace, ticketRows, UNSEEN, viewOf } from '../src/answering.ts'
+import { blankOf, carSpotBox, CELL, clashSpots, menuOf, NBSP, nextWaiting, outcomeRows, pillButtonBox, rowsOf, spacesFor, spotsOf, ticketListSpots, ticketOf, ticketPlace, ticketRows, UNSEEN, viewOf } from '../src/answering.ts'
 import { bandNote, beat, changesRepo, checkStore, clearContextReading, closeAsk, compactState, compactTurn, contextForBand, crewDid, dropScratch, feedbackSaid, fileAsk, finishCall, gitWriteEnded, gitWriteStarted, holdPress, landingsForYard, liveYard, loggedTests, minute, partyOn, partyStart, partyStop, partyTick, noteSeen, noteShown, pendingPress, personWaits, pressCompact, readCrew, readUsage, refresh, repoForYard, snap, snapInboxNote, ticketBriefingNote, ticketCall, ticketCommand, ticketPromptNote, noteGitWrite, nudgeNotes, turnWatchStart, waitNudge, watchCall, switchOnFirst, ticketsSwitched, titled, undoPress } from './live.ts'
 import { BAND_ROWS, commandOf, HOLD_MS, isClosedAsk, type BandRow } from '../src/tickets.ts'
 import { isQuietPress } from '../src/quiet.ts'
@@ -26,9 +26,9 @@ import { carFacts, ticketCarState, ticketLaneCount, ticketLaneIndex, ticketWaitF
 import { emptyCaption, readCaption, captionLine, type CaptionLine, type CaptionState } from '../src/caption.ts'
 import type { Yard } from '../types/yard.ts'
 import type { Ticket } from '../types/tickets.ts'
-import { ticketButtons, ticketSelection } from './ticket-buttons.ts'
+import { ticketButtons, ticketSelection, unseen } from './ticket-buttons.ts'
 import { nativeTicketFacts, textColumns, ticketFactsLine, ticketFactsRoom, ticketFactsRuns } from './ticket-facts-line.ts'
-import { endTicketDetailRow, hoverOutside, nativeCardBox, outsideTicketOverlay, packTicketSheet, paintPaneArt, paintTicketCard, placeSheetOverlay, placeTallTicketCard, placeTicketList, placeTicketOverlay, softRows, tallControls, ticketControls, ticketDetailLines, ticketDetailsFor, ticketDetailsOf, ticketOverlayRows, wrapTicketDetailLine, type TicketCardPlan, type TicketPicture } from './ticket-details.ts'
+import { endTicketDetailRow, hoverOutside, nativeCardBox, outsideTicketOverlay, packTicketSheet, paintPaneArt, paintTicketCard, placeCrewList, placeSheetOverlay, placeTallTicketCard, placeTicketList, placeTicketOverlay, softRows, tallControls, ticketControls, ticketDetailLines, ticketDetailsFor, ticketDetailsOf, ticketOverlayRows, wrapTicketDetailLine, type TicketCardPlan, type TicketPicture } from './ticket-details.ts'
 import { branchSignalTitle } from '../src/yard-branches.ts'
 import { crewStopText } from '../src/layout/crew.ts'
 import type { EngineInterface } from 'claude-code'
@@ -42,7 +42,7 @@ import type { FactsControl, PackedFacts } from '../src/facts-row.ts'
 import { askToolV2, captionLimits, captionWords, crewWords, ellipsis, logWords, minuteMs, moveTimes, noDrift, logScrollGutterPx, overlayPaddingPx, ticketCard, ticketFacts, ticketLane, ticketRoomRows, pictureFrame, rulesText, setupBandMinColumns, setupChoiceGapColumns, setupInputFieldRows, setupNativeRowPx, setupWords, storeCheckMs, ticketFold } from '../src/words.ts'
 import { BEAT_MS } from '../src/heartbeat.ts'
 import type { SetupChoice } from '../src/setup.ts'
-import { guidedWords } from '../src/words.ts'
+import { guidedWords, pressNames, ticketName } from '../src/words.ts'
 import { guidedRowFit } from '../src/bandfit.ts'
 import { cutSetupLaneFit, fitSetupLaneLines, type SetupLaneFit } from '../src/setup-label.ts'
 
@@ -621,7 +621,7 @@ export const register: Register = (on, options) => {
   // The pane opens by itself in every new chat unless the person sets "openOnStart" to false.
   const opensOnStart = options?.openOnStart !== false
   // Development (backlog 27): snaps are saved and the Director told about new ones unless "snaps" is false.
-  const snaps = options?.snaps !== false
+  const snaps = options?.snaps === true
   // A Yard given as the JSON string option "fixture" is drawn instead of reading git: the engine tests' explicit sample, never set by default.
   const fixture = typeof options?.fixture === 'string' ? JSON.parse(options.fixture) as Yard : undefined
   const visibility = bandVisibility()
@@ -793,6 +793,7 @@ export const register: Register = (on, options) => {
     }
     // A plain /clawd turns tickets on where the switch was never set; a typed `tickets off` is kept.
     const plain = args.trim() === ''
+    if (!plain) return { text: helpWords.said } // `help`, or a word /clawd does not know.
     await yardForPane($)
     await firstSetup($)
     if (guideTabs()?.managed) {
@@ -948,6 +949,8 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
   /** T469: off, a pick always shows the one-line card and Details, as when the tall card finds no place (the tests of that card). */
   tallCards = true) {
   let crewSelected:string|undefined
+  // T492: Crew's "+N more" list is open.
+  let crewList=false
   let setupOpen=false
   let crewNote:string|undefined
   const lastPictures: PanePictures = new Map()
@@ -1024,7 +1027,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const columns=Math.ceil(captionLimits.pillWidth/pixelsPerColumn)
     // T158: a glass pill's word is drawn centred in the picture; a row of unseen Buttons (P40, local hit area) keeps every cell of the pill pressable.
     return <Box key="log-at" position="absolute" top={Math.round(top)} right={Math.round((captionLimits.right+gutterPx)/pixelsPerColumn)} width={columns} {...(glass ? {flexDirection:'row' as const} : {})}>
-      {glass ? Array.from({length:columns},(_,i) => <Button key={i === 0 ? 'log' : 'log-'+i} plain label={' '} onPress={press}/>) : <Button key={opening ? 'log' : 'back'} label={opening ? logWords.tab : captionWords.back} onPress={press}/>}
+      {glass ? Array.from({length:columns},(_,i) => i === 0 ? unseen(Button,'log',opening ? logWords.tab : captionWords.back,NBSP,press) : <Button key={'log-'+i} plain label={' '} onPress={press}/>) : <Button key={opening ? 'log' : 'back'} label={opening ? logWords.tab : captionWords.back} onPress={press}/>}
     </Box>
   }
   const textFoot=(ui:PaneUI,line:CaptionLine,gutterPx=0) => {
@@ -1252,16 +1255,16 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
           {hoverLayer(ui, drawn, drawn.hover)}
           {drawn.copies ? drawn.copies.map(({clash, x, y}, i) => (
             <Box key={`at:yard-copy:${i}`} position="absolute" top={Math.floor(y / cell.height)} left={Math.floor(x / cell.width)}>
-              <Button key={`copy:clash:${i}`} plain label={NBSP} onPress={copy(clash)} />
+              {unseen(Button, `copy:clash:${i}`, pressNames.clash(clash.a, clash.b), NBSP, copy(clash))}
             </Box>
           )) : clashSpots(drawn.scene, yard.clashes, cell).map(spot => (
             <Box key={`at:${spot.key}`} position="absolute" top={spot.row} left={spot.column}>
-              <Button key={spot.key} plain label={NBSP.repeat(spot.spaces)} onPress={copy(yard.clashes[spot.clash])} />
+              {unseen(Button, spot.key, pressNames.clash(yard.clashes[spot.clash]!.a, yard.clashes[spot.clash]!.b), NBSP.repeat(spot.spaces), copy(yard.clashes[spot.clash]))}
             </Box>
           ))}
           {spots.map(spot => (
             <Box key={`at:${spot.key}`} position="absolute" top={spot.row} left={spot.column}>
-              <Button key={spot.key} plain label={NBSP.repeat(spot.spaces)} onPress={open(spot.decision)} />
+              {unseen(Button, spot.key, pressNames.decision(yard.decisions.find(one => one.id === spot.decision)?.title ?? spot.decision), NBSP.repeat(spot.spaces), open(spot.decision))}
             </Box>
           ))}
           {pills?.questions.map(pill => 'next' in pill ? pressPill('question-more', pill, () => {
@@ -1314,7 +1317,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       ? <Svg source={drawn.source} alt={crewWords.header} width={drawn.width} height={drawn.height} />
       : <Box flexDirection="column"><Text>{crewWords.header}</Text>{drawn.chats.map(chat => <Text>{crewStopText(chat)}</Text>)}{drawn.lines.map(line => <Text>{line}</Text>)}</Box>
     lastPictures.set(CREW_PANE,{width:drawn.kind==='svg' ? drawn.width : slot,tree:picture})
-    const selected = drawn.chats.find(one => one.id === crewSelected)
+    const selected = [...drawn.chats, ...drawn.more?.chats ?? []].find(one => one.id === crewSelected)
     const root = drawn.chats.find(one => one.root)
     const select = (id: string) => {
       crewSelected = crewSelected === id ? undefined : id
@@ -1334,6 +1337,14 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       redraw()
     }
     const cell = { width: pixelsPerColumn, height: paneRowPx }
+    // T492: "+N more" opens the chats it hides, waiting first, on the Tickets list card (in words, as more rows); a row selects its chat.
+    if (!drawn.more) crewList = false
+    const toggleList = () => { crewList = !crewList; redraw() }
+    const listed = crewList && drawn.kind === 'svg' && drawn.more?.box ? placeCrewList(drawn.more.box, drawn.more.chats.map(chat => ({ id: chat.id, text: crewStopText(chat) })),
+      cell, { x: 0, y: 0, w: drawn.width, h: drawn.height }, [{ x: 0, y: 0, w: drawn.width, h: paneRowPx }]) : undefined
+    const listBox = listed && { x: listed.bounds.left * cell.width, y: listed.bounds.top * cell.height, w: listed.bounds.width * cell.width, h: listed.bounds.height * cell.height }
+    const listArt = listed && drawn.kind === 'svg' ? paintPaneArt({ source: drawn.source, inset: 0, width: drawn.width, height: drawn.height, top: 0 },
+      overlayCardArt({ frame: { ...listBox!, y: listBox!.y + paneRowPx / 2, h: listBox!.h - paneRowPx }, lane: 0, soft: softRows(listed.rows, listed.bounds.top + 1, cell), cell: cell.width })) : undefined
     const setup = <Button key="crew:setup" label={setupOpen ? crewWords.closeSetup : crewWords.setup}
       onPress={() => { setupOpen = !setupOpen; crewNote = undefined; redraw() }} />
     return (
@@ -1372,18 +1383,37 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
           <Box flexDirection="column">
             <Text dimColor>{crewWords.header}</Text>
             {drawn.chats.map(chat => <Button key={`crew:stop:${chat.id}`} plain label={crewStopText(chat)} onPress={() => select(chat.id)} />)}
-            {drawn.lines.map(line => <Text key={line}>{line}</Text>)}
+            {drawn.lines.map(line => line === drawn.more?.text ? <Button key="crew:more" plain label={line} onPress={toggleList} /> : <Text key={line}>{line}</Text>)}
+            {crewList ? drawn.more?.chats.map(chat => <Button key={`crew:stop:${chat.id}`} plain label={crewStopText(chat)} onPress={() => select(chat.id)} />) : null}
           </Box>
         ) : (
           <Box key="crew:map" position="relative" width={e.props.bodyColumns} height={rowsOf(drawn.height, cell)} flexShrink={0}>
-            {picture}
-            {hoverLayer(ui, drawn, drawn.hover)}
+            {listArt ? <Svg source={listArt.source} alt={crewWords.header} width={drawn.width} height={drawn.height} /> : picture}
+            {listArt?.layer ? <Box key="crew:list-art" position="absolute" top={0} left={0}><Svg source={listArt.layer} alt={crewWords.header} width={drawn.width} height={drawn.height} /></Box> : null}
+            {hoverLayer(ui, drawn, listBox ? hoverOutside(drawn.hover, listBox) : drawn.hover)}
             {setupOpen ? null : <Box position="absolute" top={0} right={0}>{setup}</Box>}
-            {drawn.stops.map(({ chat, textX, labels, room }) => (
-              <Box key={`crew:at:${chat.id}`} position="absolute" top={Math.max(0, Math.round(labels[0].y / cell.height) - 1)} left={Math.floor(textX / cell.width)}>
-                <Button key={`crew:stop:${chat.id}`} plain label={NBSP.repeat(spacesFor(room))} onPress={() => select(chat.id)} />
+            {drawn.stops.map(({ chat, textX, labels, room }) => {
+              const top = Math.max(0, Math.round(labels[0].y / cell.height) - 1), left = Math.floor(textX / cell.width), spaces = spacesFor(room)
+              // Under the open list a chat's press steps aside: the list's rows take the presses there.
+              if (listBox && outsideTicketOverlay({ x: left * cell.width, y: top * cell.height, w: UNSEEN.base + UNSEEN.perSpace * spaces, h: cell.height }, listBox)) return null
+              return <Box key={`crew:at:${chat.id}`} position="absolute" top={top} left={left}>
+                {unseen(Button, `crew:stop:${chat.id}`, crewStopText(chat), NBSP.repeat(spaces), () => select(chat.id))}
               </Box>
-            ))}
+            })}
+            {drawn.more?.box ? <Box key="crew:more" position="absolute" top={Math.floor(drawn.more.box.y / cell.height)} left={Math.floor(drawn.more.box.x / cell.width)}>
+              {unseen(Button, 'crew:more', pressNames.chats(drawn.more.text), NBSP.repeat(spacesFor(drawn.more.box.w)), toggleList)}
+            </Box> : null}
+            {listed ? <Box key="crew:list" position="absolute" left={listed.bounds.left} top={listed.bounds.top} width={listed.bounds.width} height={listed.bounds.height} flexShrink={0}>
+              {listed.rows.map((row, index) => {
+                const inset = 1 + listed.bounds.paddingX, width = listed.bounds.width - 2 * inset
+                return <Box key={row.key} position="absolute" top={1 + index} left={inset} width={width} height={1} flexShrink={0}>
+                  <Text>{row.text}</Text>
+                  {row.chat === undefined ? null : <Box position="absolute" top={0} left={0}>
+                    {unseen(Button, row.key, row.text, NBSP.repeat(spacesFor(width * cell.width)), () => select(row.chat!))}
+                  </Box>}
+                </Box>
+              })}
+            </Box> : null}
           </Box>
         )}
       </Box>
@@ -1432,6 +1462,8 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const laneCount=ticketLaneCount(yard)
     const folded=fold.folded(!!yard.tickets?.isOn && laneCount>ticketFold.laneLimit)
     const chosen = yard.tickets?.list.find(one => one.id === pressedCar.id && one.state !== 'dropped')
+    // T492: the ticket's id and title, for the name a screen reader gives the press over its car.
+    const ticketNameOf = (id: string) => { const ticket = yard.tickets?.list.find(one => one.id === id); return ticket ? ticketName(ticket) : id }
     const droppedPick = chosen === undefined && pressedCar.id !== undefined
     if (droppedPick) {
       // A dropped pick loses its pill, not the list that is open beside it.
@@ -1494,7 +1526,10 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     // T158: like the Log pill, the word is drawn centred in the SVG glass pill; a row of unseen Buttons covers it.
     const foldCols = Math.ceil(ticketFold.pillWidth/pixelsPerColumn)
     const foldButton = <Box key="fold-at" position="absolute" top={folded ? ticketCard.compactPillRow : 0} right={Math.round(captionLimits.right/pixelsPerColumn)} width={foldCols} flexDirection="row">
-      {Array.from({length:foldCols},(_,i) => <Button key={i === 0 ? 'fold' : 'fold-'+i} plain label={' '} onPress={() => { pressedCar.closeList(); fold.press(folded); redraw() }}/>)}
+      {Array.from({length:foldCols},(_,i) => {
+        const press = () => { pressedCar.closeList(); fold.press(folded); redraw() }
+        return i === 0 ? unseen(Button, 'fold', folded ? ticketFold.full : ticketFold.compact, NBSP, press) : <Button key={'fold-'+i} plain label={' '} onPress={press}/>
+      })}
     </Box>
     const select = (id: string, toggle = true, from?: string) => () => {
       pressedCar.select(id, toggle, from)
@@ -1515,25 +1550,27 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const sentNote = (width: number) => sentSaid === undefined ? null : (
       <Box width={width} flexShrink={0}><Text dimColor wrap="truncate-end">{sentSaid}</Text></Box>
     )
-    const answer = (choice: string, label: string, suffix: string) => chosen && waits && (
-      <Button key={`car:${chosen.id}:${choice}${suffix}`} plain label={label} onPress={() => {
+    // T492: `name`, when given, is what a screen reader says for a press whose words are drawn in the picture; `label` is then its blank.
+    const answer = (choice: string, label: string, suffix: string, name?: string) => chosen && waits &&
+      unseen(Button, `car:${chosen.id}:${choice}${suffix}`, name, label, () => {
         // T326: an answer pressed outside the open list closes it once the answer is on hold, at the click or when the hold starts later.
         const list = pressedCar.list
         const closeHeld = () => { if (list !== undefined && pressedCar.list === list && pendingPress(waits.id)) { pressedCar.closeList(); redraw() } }
         const held = holdPress($, waits.id, choice, waits.askedByName ?? bandCard.recipient, repoForYard(yard))
         closeHeld()
         held.then(closeHeld, () => {})
-      }} />
-    )
-    const undo = (label: string, suffix = '') => hold && <Button key={'car-undo' + suffix} plain label={label} onPress={() => undoPress($, undefined, repoForYard(yard)).catch(() => {})} />
-    const controlButton = ({ choice, label }: FactsControl, blank = label, suffix = '') => {
-      if (choice !== undefined) return answer(choice, blank, suffix)
-      if (label === ticketTab.hide && chosen) return <Button key={`car:${chosen.id}:close${suffix}`} plain label={blank} role="dismiss" onPress={select(chosen.id)} />
-      if (label === ticketBand.undo) return undo(blank, suffix)
-      if (waits?.link !== undefined && label === askLink(waits.asks, 'card')) { const href = waits.link; return <Button key={'car-link' + suffix} plain label={blank} onPress={() => { void openAskLink($, href) }} /> }
-      if (label === ticketTab.details) return <Button key={'car-details' + suffix} plain label={blank} onPress={() => { pressedCar.flipDetails(); redraw() }} />
-      if (label === ticketTab.answer && waits) return <Button key={'car-answer' + suffix} plain label={blank} onPress={() => { pressedCar.openAnswer(waits.id); redraw() }} />
+      })
+    const undo = (label: string, suffix = '', name?: string) => hold && unseen(Button, 'car-undo' + suffix, name, label, () => undoPress($, undefined, repoForYard(yard)).catch(() => {}))
+    const controlButton = ({ choice, label }: FactsControl, blank = label, suffix = '', name?: string) => {
+      if (choice !== undefined) return answer(choice, blank, suffix, name)
+      if (label === ticketTab.hide && chosen) return unseen(Button, `car:${chosen.id}:close${suffix}`, name, blank, select(chosen.id), { role: 'dismiss' })
+      if (label === ticketBand.undo) return undo(blank, suffix, name)
+      if (waits?.link !== undefined && label === askLink(waits.asks, 'card')) { const href = waits.link; return unseen(Button, 'car-link' + suffix, name, blank, () => { void openAskLink($, href) }) }
+      if (label === ticketTab.details) return unseen(Button, 'car-details' + suffix, name, blank, () => { pressedCar.flipDetails(); redraw() })
+      if (label === ticketTab.answer && waits) return unseen(Button, 'car-answer' + suffix, name, blank, () => { pressedCar.openAnswer(waits.id); redraw() })
     }
+    // T492: a pill drawn in the picture is covered by one-column presses; the first is named for the pill and draws one blank.
+    const pillHit = (button: FactsControl, column: number) => column === 0 ? controlButton(button, NBSP, '', button.label) : controlButton(button, '', `:hit:${column}`)
     const cardDetails = (bounds: ReturnType<typeof nativeCardBox>, footTop: number) => {
       if (!facts || !pressedCar.details) return null
       const room = Math.floor(footTop) - bounds.top - bounds.height
@@ -1573,7 +1610,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
         {plan.buttons.map((button, index) => <Box key={`card-control:${index}`} position="absolute" top={button.row-top} left={button.column-left} width={button.columns} height={1}>
           {/* A long run of spaces can ellipsize over the SVG label. Use empty hits across its width. */}
           {Array.from({ length: button.columns }, (_, column) => <Box key={String(column)} position="absolute" top={0} left={column} width={1} height={1} overflow="hidden">
-            {controlButton(button, '', column === 0 ? '' : `:hit:${column}`)}
+            {pillHit(button, column)}
           </Box>)}
         </Box>)}
         {!expanded && cardDetails(bounds, footTop)}
@@ -1675,7 +1712,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const overlay = tallOverlay ?? detailsOverlay ?? listOverlay
     const shownList = detailsOverlay ?? listOverlay
     const presses = (picture: TicketPicture, hover: string, covered?: string[]) => {
-      if (!overlay) return { below: ticketButtons(picture.scene, cell, select, Box, Button, covered, openList), above: [] }
+      if (!overlay) return { below: ticketButtons(picture.scene, cell, select, Box, Button, covered, openList, ticketNameOf), above: [] }
       const { left, top, width, height: overlayRows } = overlay.bounds
       const localTop = top - picture.top / paneRowPx
       const clipTop = Math.floor(localTop)
@@ -1685,7 +1722,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
         const button = buttons.get(props.children as ReturnType<typeof Button>)!
         const x = Number(props.left), y = Number(props.top)
         // The clip needs whole cells. The Button still sets its own hit width inside it.
-        const width = Math.ceil((UNSEEN.base + UNSEEN.perSpace * (button.label?.length ?? 0)) / pixelsPerColumn)
+        const width = Math.ceil((UNSEEN.base + UNSEEN.perSpace * blankOf(button).length) / pixelsPerColumn)
         const outside = outsideTicketOverlay({ x, y, w: width, h: 1 }, clip)
         if (!outside) return Box(props)
         const { key, ...buttonProps } = button
@@ -1693,7 +1730,8 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
           {outside.map(({ x: left, y: top, w, h: tall }, index) => <Box key={String(index)} position="absolute"
             top={top-y} left={left-x} width={w} height={tall} overflow="hidden">
             <Box position="absolute" top={y-top} left={x-left} width={width}>
-              <Button key={index === 0 ? key : `${key}:clip:${index}`} {...buttonProps} />
+              {/* T492: called, not written as JSX, so the named Button keeps its blank as its children. */}
+              {Button({ ...buttonProps, key: index === 0 ? key : `${key}:clip:${index}` })}
             </Box>
           </Box>)}
         </Box>
@@ -1730,11 +1768,11 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
           const key = `blank:${row}:${start}`;
           (run === 'edge' ? above : below).push(<Box key={key} position="absolute" top={0} left={0} width={end} height={row + 1} overflow="hidden">
             {box({ key, position: 'absolute', top: row, left: start,
-              children: button({ key, plain: true, label: NBSP.repeat(spaces), onPress: closeBlank }) })}
+              children: unseen(button, key, pressNames.closeList, NBSP.repeat(spaces), closeBlank) })}
           </Box>)
         }
       }
-      return { below: [...below, ...ticketButtons(picture.scene, cell, select, box, button, covered, openList)], above }
+      return { below: [...below, ...ticketButtons(picture.scene, cell, select, box, button, covered, openList, ticketNameOf)], above }
     }
     const edgeWidth = edgeSheet && (() => {
       const wordsWidth = facts && edgeSheet.showFacts ? ticketFactsRuns(facts, ticketLaneIndex(yard, chosen!), sheetRow.columns, pixelsPerColumn).width : 0
@@ -1763,8 +1801,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
             <Box key={row.key} position="absolute" top={1 + index} left={inset} width={rowWidth} height={1} flexShrink={0}>
               <Text><Text color={row.ink}>{row.ticket}</Text>{row.text.slice(row.ticket.length)}</Text>
               <Box position="absolute" top={0} left={0}>
-                <Button key={row.key} plain label={NBSP.repeat(spacesFor(rowWidth * cell.width))}
-                  onPress={select(row.ticket, false, pressedCar.list)} />
+                {unseen(Button, row.key, pressNames.ticket(ticketNameOf(row.ticket)), NBSP.repeat(spacesFor(rowWidth * cell.width)), select(row.ticket, false, pressedCar.list))}
               </Box>
             </Box>
           ) : (
@@ -1781,8 +1818,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
             <Box key={row.key} position="relative" width={rowWidth} height={1} flexShrink={0}>
               <Text><Text color={row.ink}>{row.ticket}</Text>{row.text.slice(row.ticket.length)}</Text>
               <Box position="absolute" top={0} left={0}>
-                <Button key={row.key} plain label={NBSP.repeat(spacesFor(rowWidth * cell.width))}
-                  onPress={select(row.ticket, false, pressedCar.list)} />
+                {unseen(Button, row.key, pressNames.ticket(ticketNameOf(row.ticket)), NBSP.repeat(spacesFor(rowWidth * cell.width)), select(row.ticket, false, pressedCar.list))}
               </Box>
             </Box>
           ) : (
@@ -1816,7 +1852,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
           if (row.key.startsWith('pills:')) return [
             ...buttons.map((button, b) => <Box key={`tall-pill:${b}`} position="absolute" top={index} left={button.column - left} width={button.columns} height={1}>
               {Array.from({ length: button.columns }, (_, column) => <Box key={String(column)} position="absolute" top={0} left={column} width={1} height={1} overflow="hidden">
-                {controlButton(button, '', column === 0 ? '' : `:hit:${column}`)}
+                {pillHit(button, column)}
               </Box>)}
             </Box>),
             ...(note ? [<Box key="tall-note" position="absolute" top={index} left={note.column - left} width={note.columns} height={1}>{sentNote(note.columns)}</Box>] : []),
@@ -1831,7 +1867,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
               </Box>,
               // One unseen Button over the whole soft box, line by line (P115: the words stay outside it).
               ...(pressable ? [<Box key={`${row.key}:press`} position="absolute" top={index} left={1}>
-                {answer(choice, NBSP.repeat(spacesFor((width - 2) * pixelsPerColumn)), line ? `:line:${line}` : '')}
+                {answer(choice, NBSP.repeat(spacesFor((width - 2) * pixelsPerColumn)), line ? `:line:${line}` : '', row.text)}
               </Box>] : []),
             ]
           }

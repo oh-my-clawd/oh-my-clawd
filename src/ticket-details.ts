@@ -2,7 +2,7 @@ import { carSpots, CELL, outcomeRows, pillColumns, rowsOf, type Cell } from './a
 import { sourceBudget, ticketCardArt } from './draw/index.ts'
 import { escapeNeon } from './draw/neon.ts'
 import { fitPackedFacts, labelFactsControls, ownTitleRow, placeFactsSheet, type FactsControl } from './facts-row.ts'
-import { textAdvance, textWidth } from './layout/text-width.ts'
+import { graphemes, textAdvance, textWidth } from './layout/text-width.ts'
 import { carFacts, type FleetCar, type FleetLane, type TicketScene } from './layout/tickets.ts'
 import { raceSignalPose, ticketLanePartId } from './ticket-geometry.ts'
 import { age, ageAgo, captionLimits, decisionCard, ellipsis, overflowCount, overlayPaddingPx, raceCar, tallCard, ticket as ticketWords, ticketBand, ticketCard, ticketFacts, ticketFold, ticketLane, ticketName, ticketReplay, ticketSignal, ticketTab } from './words.ts'
@@ -83,7 +83,8 @@ export function wrapTicketDetailLine(line: string, columns: number, cell: number
   return rows
 }
 
-export type DetailRow = { key: string; text: string; tone?: 'muted' | 'footnote'; bold?: boolean; answer?: string; ticket?: string; ink?: string }
+/** `chat` (T492): a Crew list row's chat id, as `ticket` is a Tickets list row's ticket. */
+export type DetailRow = { key: string; text: string; tone?: 'muted' | 'footnote'; bold?: boolean; answer?: string; ticket?: string; chat?: string; ink?: string }
 
 /** The Details rows. `tall` (T469) gives every answer a line, with or without an outcome, and the pill row after them. */
 export function ticketOverlayRows(ticket: Ticket, facts: TicketDetails, lane: string, at: number, wait?: Decision, tall = false): DetailRow[] {
@@ -179,7 +180,7 @@ export function placeTallTicketCard(picture: TicketPicture, rows: DetailRow[], c
 export function softRows(rows: readonly DetailRow[], top: number, cell: Cell) {
   const spans: { key: string; y: number; h: number }[] = []
   rows.forEach((row, index) => {
-    const key = row.ticket ?? (row.key.startsWith('outcome:') ? row.key.slice(0, row.key.lastIndexOf(':')) : undefined)
+    const key = row.ticket ?? row.chat ?? (row.key.startsWith('outcome:') ? row.key.slice(0, row.key.lastIndexOf(':')) : undefined)
     if (key === undefined) return
     const last = spans.at(-1), y = (top + index) * cell.height
     if (last?.key === key && last.y + last.h === y) last.h += cell.height
@@ -283,12 +284,13 @@ export function placeTicketOverlay(picture: TicketPicture, pill: TicketCardPlan,
   if (fits(over)) return snap(over, fitted)
 }
 
+/** The text room of a "+N more" list row, in columns. */
+export const listRowColumns = (cell: Cell) => ticketOverlayLayout(cell, { x: 0, y: 0, w: 0, h: 0 }, []).textRoom(decisionCard.columns)
+
 /** Fit complete buttons, with the same card frame and places as Details. */
 export function placeTicketList(anchor: Box, tickets: readonly Ticket[], cell: Cell, pane: Box, protectedPills: readonly Box[],
   inkOf?: (ticket: Ticket) => string) {
-  const obstacles = [...protectedPills, anchor]
-  const { columns, frameRows, textRoom, floorColumn, snap } = ticketOverlayLayout(cell, pane, obstacles)
-  const room = textRoom(columns), w = columns * cell.width
+  const room = listRowColumns(cell)
   const labelOf = (ticket: Ticket) => {
     const title = ticket.title.trim().split(/\s+/)
     const name = (title: string) => ticketName({ id: ticket.id, title })
@@ -298,7 +300,22 @@ export function placeTicketList(anchor: Box, tickets: readonly Ticket[], cell: C
     while (end > 0 && pillColumns(name(title.slice(0, end).join(' ') + ellipsis), cell.width) > room) end--
     return name(title.slice(0, end).join(' ') + ellipsis)
   }
-  const rows = tickets.map(ticket => ({ key: `ticket-list:${ticket.id}`, text: labelOf(ticket), ticket: ticket.id, ink: inkOf?.(ticket) }))
+  return placeList(anchor, tickets.map(ticket => ({ key: `ticket-list:${ticket.id}`, text: labelOf(ticket), ticket: ticket.id, ink: inkOf?.(ticket) })),
+    cell, pane, protectedPills)
+}
+
+/** T492: Crew's "+N more" list on the same card, a chat a row, its words cut on whole characters to the row. */
+export function placeCrewList(anchor: Box, chats: readonly { id: string; text: string }[], cell: Cell, pane: Box, protectedPills: readonly Box[]) {
+  const room = listRowColumns(cell)
+  const cut = (text: string) => { const parts = graphemes(text); return parts.length <= room ? text : parts.slice(0, room - 1).join('').trimEnd() + ellipsis }
+  return placeList(anchor, chats.map(chat => ({ key: `crew-list:${chat.id}`, text: cut(chat.text), chat: chat.id })), cell, pane, protectedPills)
+}
+
+/** The "+N more" list card beside its count (T326, T469), its rows cut to what fits and ended by "+N more"; Crew's too (T492). */
+export function placeList(anchor: Box, rows: DetailRow[], cell: Cell, pane: Box, protectedPills: readonly Box[]) {
+  const obstacles = [...protectedPills, anchor]
+  const { columns, frameRows, floorColumn, snap } = ticketOverlayLayout(cell, pane, obstacles)
+  const w = columns * cell.width
   const available = Math.floor(pane.h / cell.height) - frameRows
   const right = floorColumn(rightOf(pane)) * cell.width
   for (let count = Math.min(rows.length, available); count > 0; count--) {

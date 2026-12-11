@@ -23,6 +23,8 @@ export async function linesForAppend($: EngineInterface, file: string): Promise<
 
 // This one short-lived host process owns the lock, the fresh scan and the durable
 // reservation. A failed subsequent append may leave a gap; its number stays reserved.
+// shortcut: both scans skip lines without '"added"' before parsing, so cost still grows with every line of every log;
+// seed from the 'ticket-ids' high-water mark and scan the logs once if Adds near the 15 s limit (T494).
 const reserveWindows = `
 $ErrorActionPreference = 'Stop'
 $dir = $env:OMC_TICKET_DIR
@@ -45,6 +47,7 @@ try {
   $most = 0L
   foreach ($file in [IO.Directory]::GetFiles($dir, '*.jsonl')) {
     foreach ($line in [IO.File]::ReadLines($file)) {
+      if (-not $line.Contains('"added"')) { continue }
       try { $row = ConvertFrom-Json -InputObject $line -ErrorAction Stop } catch { continue }
       if ($row.kind -ceq 'added' -and $row.id -cmatch '^T([0-9]+)$') {
         $most = [Math]::Max($most, [long]$Matches[1])
@@ -89,6 +92,7 @@ for my $name (readdir($entries)) {
   next unless $name =~ /\\.jsonl\\z/ && !-d "$dir/$name";
   open(my $file, '<', "$dir/$name") or die $!;
   while (my $line = <$file>) {
+    next if index($line, '"added"') < 0;
     my $row = eval { decode_json($line) };
     next unless ref($row) eq 'HASH' && ($row->{kind} // '') eq 'added';
     $most = $1 if ($row->{id} // '') =~ /^T([0-9]+)\\z/ && $1 > $most;

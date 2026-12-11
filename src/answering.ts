@@ -42,6 +42,10 @@ export function spacesFor(width: number): number {
 
 const buttonWidth = (spaces: number): number => UNSEEN.base + UNSEEN.perSpace * spaces
 
+/** T492 (P49): the blank an unseen Button draws: its children when a name is its label, else the label. */
+export const blankOf = (button: { label?: string; children?: unknown }): string =>
+  typeof button.children === 'string' ? button.children : button.label ?? ''
+
 /**
  * The unseen buttons over every open decision: one over its signal's head and
  * one over its words, where a signal is drawn; and over its lever in the

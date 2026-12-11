@@ -8,7 +8,7 @@
 import type { Actor, Failure, ToolFamily } from '../types/yard.ts'
 import type { ChatContext } from './events.ts'
 import { ACTIVITIES, type Activity } from './activity.ts'
-import { hashOf } from './git/parse.ts'
+import { foldPath, hashOf } from './git/parse.ts'
 import { FAILURES, TOOL_FAMILIES } from '../types/yard.ts'
 import { helperLaunch, helperLimits, isCompactPoint, isHelperTicketId, RULES_VERSION } from './words.ts'
 
@@ -118,8 +118,8 @@ export function transcriptFolder(claudeDir: string, cwd: string): string {
 }
 
 /** The folder name for a repository: a hash of its common git folder, the same from every worktree. */
-export function repoKey(common: string): string {
-  return hashOf(common.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase())
+export function repoKey(common: string, platform?: string): string {
+  return hashOf(foldPath(common.replace(/\\/g, '/').replace(/\/+$/, ''), platform))
 }
 
 /** A session id as a file name. */
@@ -250,7 +250,7 @@ export function parseHeartbeat(text: string, legacy?: (row: Record<string, unkno
   }
 }
 
-const samePath = (a: string, b: string): boolean => a.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === b.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+const samePath = (a: string, b: string): boolean => foldPath(a.replace(/\\/g, '/').replace(/\/+$/, '')) === foldPath(b.replace(/\\/g, '/').replace(/\/+$/, ''))
 
 /** Where a folder stands in the repository: its worktree, branch and the Work on it. */
 export type Place = { worktree?: string; branch?: string; work?: string }

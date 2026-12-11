@@ -9,7 +9,7 @@
 
 import type { Clash } from '../../types/yard.ts'
 import { TRACK_FILES, defaultSpecs, generatedOfAttributes, isGenerated, laneByName, parseTrackFile, pickLane, type TrackSpec } from '../tracks.ts'
-import { REF_FORMAT, hashOf, isAgentBranch, linesOf, originUrl, parseAheadBehind, parseDirty, parseLeftRight, parseMergeTree, parseRefs, parseStatus, parseWorktrees, repoName, setsMergeDriver, type RefRow, type Status } from './parse.ts'
+import { REF_FORMAT, foldPath, hashOf, isAgentBranch, linesOf, originUrl, parseAheadBehind, parseDirty, parseLeftRight, parseMergeTree, parseRefs, parseStatus, parseWorktrees, repoName, setsMergeDriver, type RefRow, type Status } from './parse.ts'
 import { readWords, worktreesNotRead } from '../words.ts'
 import { asks, gitFailure, inParallel, said, tryGit, type GitRun, type Io } from './run.ts'
 import type { TicketHistoryCache } from './ticket-history.ts'
@@ -159,13 +159,13 @@ export type Cache = {
 export const newCache = (): Cache => ({ files: new Map(), merges: new Map(), dirt: new Map(), counts: new Map(), ancestors: new Map(), independent: new Map(), forkDates: new Map(), openTips: new Map(), releaseRefs: new Map() })
 
 const slash = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '')
-const samePath = (a: string, b: string): boolean => slash(a).toLowerCase() === slash(b).toLowerCase()
+const samePath = (a: string, b: string): boolean => foldPath(slash(a)) === foldPath(slash(b))
 
 /** #10: whether `path` is one of `roots` or lies under one, so the mod never writes into a repository it watches. */
-export function isInsideAny(path: string, roots: readonly (string | undefined)[]): boolean {
-  const at = slash(path).toLowerCase()
+export function isInsideAny(path: string, roots: readonly (string | undefined)[], platform?: string): boolean {
+  const at = foldPath(slash(path), platform)
   return roots.some(root => {
-    const top = root === undefined ? '' : slash(root).toLowerCase()
+    const top = root === undefined ? '' : foldPath(slash(root), platform)
     return top !== '' && (at === top || at.startsWith(`${top}/`))
   })
 }
@@ -294,7 +294,7 @@ function counted(io: Io, here: string) {
     if (ran.exitCode === 1 && (argv[0] === 'merge-tree' || argv[0] === 'merge-base' && argv[1] !== '--independent')) return ran
     // Disconnected histories leave this comparison unchecked. Other errors still fail the read.
     if (ran.exitCode === 128 && (
-      argv[0] === 'diff' && argv[1] === '--name-only' && ran.stderr.trimEnd() === `fatal: ${argv[2]}: no merge base` ||
+      argv[0] === 'diff' && argv[1] === '--name-only' && ran.stderr.trimEnd() === `fatal: ${argv.at(-1)}: no merge base` ||
       argv[0] === 'merge-tree' && ran.stderr.trimEnd() === 'fatal: refusing to merge unrelated histories'
     )) return ran
     const spread = argv[0] === 'for-each-ref' && argv[1]?.includes('%(ahead-behind:')
@@ -315,7 +315,7 @@ function counted(io: Io, here: string) {
  */
 async function mergeTree(io: Io, cwd: string, objects: string | undefined, common: string, a: string, b: string): Promise<string[] | undefined> {
   if (objects === undefined) return undefined
-  const ran = await tryGit(io, ['merge-tree', '--write-tree', '--name-only', '--no-messages', a, b], cwd, { LC_ALL: 'C', GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${common}/objects`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' })
+  const ran = await tryGit(io, ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages', a, b], cwd, { LC_ALL: 'C', GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${common}/objects`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' })
   const files = parseMergeTree(ran.exitCode, ran.stdout)
   // #23: exit 1 is a conflict even where git lists no file (a folder rename), never a clean merge.
   return ran.exitCode === 1 && files?.length === 0 ? [readWords.unlistedConflict] : files
@@ -340,7 +340,7 @@ export async function fingerprintOf(io: Io, cwd: string): Promise<Fingerprint> {
   const env = { LC_ALL: 'C' }
   const [refs, status] = await Promise.all([
     tryGit(io, ['for-each-ref', `--format=${REF_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'], cwd, env),
-    tryGit(io, ['status', '--porcelain=v2', '--branch'], cwd, env),
+    tryGit(io, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'], cwd, env),
   ])
   if (status.exitCode !== 0 || refs.exitCode !== 0) {
     const why = gitFailure(status.exitCode !== 0 ? status : refs)
@@ -358,15 +358,20 @@ export async function fingerprintOf(io: Io, cwd: string): Promise<Fingerprint> {
 /** The trunk: the remote's own default, else main or master, remote before local. */
 export function trunkOf(refs: readonly RefRow[]): { name: string; ref: string; sha: string } | undefined {
   const by = new Map(refs.map(row => [row.ref, row]))
-  const head = by.get('refs/remotes/origin/HEAD')?.symref
-  const order = [...(head === undefined ? [] : [head]), 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master']
+  // Any remote's own default, origin first; then the usual names, remote before local.
+  const heads = refs.filter(row => /^refs\/remotes\/[^/]+\/HEAD$/.test(row.ref) && row.symref !== undefined)
+    .sort((a, b) => Number(b.ref === 'refs/remotes/origin/HEAD') - Number(a.ref === 'refs/remotes/origin/HEAD')).map(row => row.symref!)
+  const order = [...heads, 'refs/remotes/origin/main', 'refs/remotes/origin/master', ...['main', 'master', 'trunk', 'develop'].map(name => `refs/heads/${name}`)]
   for (const ref of order) {
     const row = by.get(ref)
-    if (row !== undefined) return { name: row.name.replace(/^origin\//, ''), ref: row.kind === 'remote' ? `refs/remotes/${row.name}` : row.ref, sha: row.sha }
+    if (row !== undefined) return { name: row.kind === 'remote' ? row.name.replace(/^[^/]+\//, '') : row.name, ref: row.kind === 'remote' ? `refs/remotes/${row.name}` : row.ref, sha: row.sha }
   }
   const first = refs.find(row => row.kind === 'head')
   return first === undefined ? undefined : { name: first.name, ref: first.ref, sha: first.sha }
 }
+
+/** `-z` names, unquoted. Real -z output always holds a NUL; recorded fixtures from before it are newline lists. */
+const nameList = (text: string): string[] => text.split(text.includes('\0') ? '\0' : '\n').filter(name => name !== '')
 
 /** Compares version-like tag names the way `--sort=-v:refname` does, near enough: numbers as numbers. */
 export function versionOrder(a: string, b: string): number {
@@ -442,7 +447,7 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
   options.onRepo?.(common)
 
   // T111: a new repository with no commit yet reads as an empty yard on the branch it will start, so set-up and tickets work before the first commit.
-  const noCommit = refs.length === 0 && /^# branch\.oid \(initial\)\r?$/m.test(print.status)
+  const noCommit = refs.length === 0 && /(?:^|\0)# branch\.oid \(initial\)\r?(?:\0|$)/m.test(print.status)
   const unborn = noCommit && !status.isDetached
   const trunk = trunkOf(refs) ?? (unborn ? { name: status.branch, ref: `refs/heads/${status.branch}`, sha: '' } : undefined)
   if (trunk === undefined) {
@@ -620,8 +625,8 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     if ((abOf(one.row.ref)?.ahead ?? 1) === 0) return
     const key = `${trunk.sha}:${one.row.sha}`
     if (!cache.files.has(key)) {
-      const ran = await tryGit(io, ['diff', '--name-only', `${trunk.sha}...${one.row.sha}`], cwd, { LC_ALL: 'C' })
-      if (ran?.exitCode === 0) cache.files.set(key, linesOf(ran.stdout))
+      const ran = await tryGit(io, ['diff', '--name-only', '-z', `${trunk.sha}...${one.row.sha}`], cwd, { LC_ALL: 'C' })
+      if (ran?.exitCode === 0) cache.files.set(key, nameList(ran.stdout))
     }
     if (!cache.merges.has(key)) {
       const conflicts = await mergeTree(io, cwd, objects, common, trunk.sha, one.row.sha)

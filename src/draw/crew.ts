@@ -228,6 +228,7 @@ export function drawCrew(crew: Crew, layout: CrewLayout, clock?: CrewClock): str
   }
   const footer = height - 14
   // T111 F1: a zero is never said: no "0 gone quiet", and no stub when the footer has nothing to count.
+  // T492: crewFooter (src/layout/crew.ts) says where these words stand, for the press on "+N more".
   const totals = [crew.gone > 0 && cw.gone(crew.gone), crew.staleBranches && cw.unmanned(crew.staleBranches),
     layout.more && notes === 0 && cw.moreRows(layout.more)].filter(Boolean).join(words.separator)
   if (totals) {

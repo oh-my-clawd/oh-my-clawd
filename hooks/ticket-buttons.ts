@@ -1,6 +1,7 @@
 import type { BoxProps, ButtonProps, ElementConstructor } from 'claude-code'
 import { carSpotBox, carSpots, NBSP, smallCarSpots, spacesFor, ticketListSpots, ticketOverflowSpots, ticketSignalSpots, UNSEEN, type CarSpot, type Cell, type TicketSpot } from '../src/answering.ts'
 import type { Box as PixelBox, Scene } from '../types/scene.ts'
+import { pressNames } from '../src/words.ts'
 
 export function ticketSelection() {
   let id: string | undefined
@@ -37,10 +38,15 @@ export function ticketSelection() {
   }
 }
 
+/** T492 (P49): an unseen press over a picture. It draws `blank` (spaces) and a screen reader says `name`; with no name, the blank is its label as before. */
+export function unseen(Button: ElementConstructor<ButtonProps>, key: string, name: string | undefined, blank: string, onPress: () => void, more: Partial<ButtonProps> = {}) {
+  return Button({ key, plain: true, ...(name ? { label: name, children: blank } : { label: blank }), onPress, ...more } as ButtonProps)
+}
+
 /** Use the engine's constructors so the rendered Buttons can be tested without JSX. */
 export function ticketButtons(scene: Scene & { buttonScene?: Scene; buttonCover?: PixelBox }, cell: Cell, select: (id: string) => () => void,
   Box: ElementConstructor<BoxProps>, Button: ElementConstructor<ButtonProps>, covered: readonly string[] = [],
-  openList?: (key: string) => () => void) {
+  openList?: (key: string) => () => void, nameOf: (ticket: string) => string = ticket => ticket) {
   const hits = scene.buttonScene ?? scene
   const targets = [...carSpots(hits, cell), ...ticketSignalSpots(hits, cell)]
   // T400: with a list, every count opens it; without one, a waiting count still picks its hidden ticket.
@@ -52,11 +58,11 @@ export function ticketButtons(scene: Scene & { buttonScene?: Scene; buttonCover?
   // The full-car buttons end inside their plates, and the count sits on a row above the siding.
   const shown = (spot: TicketSpot) => spot.ticket === undefined || !covered.includes(spot.ticket)
   const carPresses = [...siding, ...targets, ...(openList ? [] : overflow as CarSpot[])].filter(shown)
-    .map(spot => ({ spot, press: select(spot.ticket) }))
-  const listPresses = openList ? overflow.filter(shown).map(spot => ({ spot, press: openList(spot.key) })) : []
-  return [...carPresses, ...listPresses].map(({ spot, press }) => Box({
+    .map(spot => ({ spot, press: select(spot.ticket), name: (spot.key.startsWith('signal:') ? pressNames.waits : pressNames.ticket)(nameOf(spot.ticket)) }))
+  const listPresses = openList ? overflow.filter(shown).map(spot => ({ spot, press: openList(spot.key), name: pressNames.list })) : []
+  return [...carPresses, ...listPresses].map(({ spot, press, name }) => Box({
     key: `at:${spot.key}`, position: 'absolute', top: spot.row, left: spot.column,
-    children: Button({ key: spot.key, plain: true, label: NBSP.repeat(spot.spaces), onPress: press }),
+    children: unseen(Button, spot.key, name, NBSP.repeat(spot.spaces), press),
   }))
 }
 

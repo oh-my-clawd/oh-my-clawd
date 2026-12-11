@@ -31,6 +31,19 @@ const seconds = (text: string | undefined): number => {
   return Number.isFinite(n) && n > 0 ? n * 1000 : 0
 }
 
+/** The engine's platform names (`$.session.info().platform`) as Node's. */
+const nodePlatforms: Record<string, string> = { windows: 'win32', macos: 'darwin', linux: 'linux', wsl: 'linux' }
+let toldPlatform: string | undefined
+/** The engine's wiring tells the platform once: engine-loaded code has no `process` (a bare read throws there). */
+export const tellPlatform = (engine: string | undefined): void => { toldPlatform = engine === undefined ? undefined : nodePlatforms[engine] }
+
+/**
+ * Folder names ignore case on Windows and macOS only; elsewhere two paths that differ by case are two folders.
+ * The platform is the one told, else Node's (tests, tools); unknown folds, as before.
+ */
+export const foldPath = (path: string, platform = toldPlatform ?? (globalThis as { process?: { platform?: string } }).process?.platform): string =>
+  platform === undefined || platform === 'win32' || platform === 'darwin' ? path.toLowerCase() : path
+
 /** `for-each-ref --format=REF_FORMAT` read into rows; lines that do not parse are left out. */
 export function parseRefs(text: string): RefRow[] {
   const rows: RefRow[] = []
@@ -66,53 +79,40 @@ export type Status = {
   files: string[]
 }
 
-const pathEscapes: Record<string, string> = {
-  '\\': '\\', '"': '"', a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
-}
-
-function decodeStatusPath(path: string): string {
-  const decoded = path.length > 1 && path.startsWith('"') && path.endsWith('"')
-    ? path.slice(1, -1).replace(/(?:\\[0-7]{3})+|\\[\\"abfnrtv]/g, escape => {
-      const octal = escape.match(/[0-7]{3}/g)
-      return octal === null ? pathEscapes[escape.slice(1)]! : Buffer.from(octal.map(byte => Number.parseInt(byte, 8))).toString('utf8')
-    })
-    : path
-  return decoded.replace(/\/$/, '')
-}
-
 /** Paths follow eight fields for a change, nine for a rename or copy, ten for a conflict and one for an untracked file. */
-function statusPaths(line: string): string[] {
-  const paired = line.startsWith('2 ')
-  const skip = line.startsWith('1 ') ? 8 : paired ? 9 : line.startsWith('u ') ? 10 : 1
-  const fields = line.split(' ')
-  const paths = fields.slice(skip).join(' ')
-  const [path, source] = paired ? paths.split('\t', 2) : [paths]
-  const dirty = [decodeStatusPath(path ?? '')]
-  if (source !== undefined && fields[skip - 1]?.startsWith('R')) dirty.push(decodeStatusPath(source))
-  return dirty
-}
+const pathAfter: Record<string, number> = { '1': 8, '2': 9, u: 10, '?': 1 }
 
 /** Uncommitted files kept per worktree at most, so a folder of build output cannot swamp the model. */
 export const MOST_DIRTY = 500
 
-/** `status --porcelain=v2 --branch` read. */
+/** `status --porcelain=v2 --branch -z` read: NUL-ended records, names unquoted; a rename or copy's source is the next record. */
 export function parseStatus(text: string): Status {
   let branch = ''
   let oid: string | undefined
   let upstream: string | undefined
   let ab: Status['ab']
   const files: string[] = []
-  for (const raw of text.split('\n')) {
-    const line = raw.replace(/\r$/, '')
+  // Test-only fallback: real -z output always holds a NUL (the branch.oid header); NUL-free text is a mock in the old newline form.
+  const nul = text.includes('\0')
+  const records = nul ? text.split('\0') : text.split('\n').map(line => line.replace(/\r$/, ''))
+  for (let index = 0; index < records.length; index += 1) {
+    const line = records[index]!
     if (line.startsWith('# branch.head ')) branch = line.slice(14).trim()
     else if (line.startsWith('# branch.oid ')) oid = line.slice(13).trim()
     else if (line.startsWith('# branch.upstream ')) upstream = line.slice(18).trim()
     else if (line.startsWith('# branch.ab ')) {
       const m = /\+(\d+)\s+-(\d+)/.exec(line)
       if (m) ab = { ahead: Number(m[1]), behind: Number(m[2]) }
-    } else if (/^[12u?] /.test(line) && files.length < MOST_DIRTY) {
-      for (const path of statusPaths(line)) {
-        if (path !== '' && files.length < MOST_DIRTY) files.push(path)
+    } else if (/^[12u?] /.test(line)) {
+      const skip = pathAfter[line[0]!]!
+      const fields = line.split(' ')
+      const paths = [fields.slice(skip).join(' ')]
+      // The source is always taken off the records; only a rename's (R, not C) counts as changed.
+      const source = nul && line.startsWith('2 ') ? records[index += 1] : undefined
+      if (source !== undefined && fields[skip - 1]?.startsWith('R')) paths.push(source)
+      for (const path of paths) {
+        const name = path.replace(/\/$/, '')
+        if (name !== '' && files.length < MOST_DIRTY) files.push(name)
       }
     }
   }
@@ -189,14 +189,15 @@ export function parseLeftRight(text: string): { left: number; right: number } | 
 }
 
 /**
- * `merge-tree --write-tree --name-only --no-messages A B`: exit 0 merges clean,
- * exit 1 conflicts, with the conflicted files after the tree's line up to a
- * blank one. Anything else is no verdict.
+ * `merge-tree --write-tree --name-only -z --no-messages A B`: exit 0 merges clean,
+ * exit 1 conflicts, with the conflicted files after the tree's record up to an
+ * empty one. Anything else is no verdict.
  */
 export function parseMergeTree(exitCode: number, stdout: string): string[] | undefined {
   if (exitCode === 0) return []
   if (exitCode !== 1) return undefined
-  const lines = stdout.split('\n').map(one => one.trim())
+  // With -z the names are NUL-separated and unquoted; the newline form is kept for recorded fixtures and older callers.
+  const lines = stdout.includes('\0') ? stdout.split('\0') : stdout.split('\n').map(one => one.trim())
   const end = lines.indexOf('', 1)
   return [...new Set(lines.slice(1, end < 0 ? undefined : end).filter(one => one !== ''))]
 }

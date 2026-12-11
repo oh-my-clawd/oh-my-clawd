@@ -1,5 +1,6 @@
-# Makes the GitHub release for the version on main. Push any commit to this branch to run it.
+# Makes the GitHub release for the version on main. Push any commit to the release branch to run it.
 # The commit message's body (everything after its first line and the blank line) becomes the release notes.
+# main's commit is looked up once: the version is read at that commit and the tag is made on that same commit.
 name: Release
 on:
   push:
@@ -16,8 +17,9 @@ jobs:
       - env:
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          v=$(gh api "repos/$GH_REPO/contents/.claude-plugin/plugin.json?ref=main" --jq .content | base64 -d | jq -r .version)
+          sha=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          v=$(gh api "repos/$GH_REPO/contents/.claude-plugin/plugin.json?ref=$sha" --jq .content | base64 -d | jq -r .version)
           body=$(printf '%s\n' "$MESSAGE" | tail -n +3)
           [ -n "$body" ] || body="An alpha of Oh My Clawd."
           printf '%s\n\nTo install it, follow the [README](https://github.com/%s#install).\n' "$body" "$GH_REPO" > notes.md
-          gh release create "v$v" --target main --title "Oh My Clawd $v" --notes-file notes.md
+          gh release create "v$v" --target "$sha" --title "Oh My Clawd $v" --notes-file notes.md

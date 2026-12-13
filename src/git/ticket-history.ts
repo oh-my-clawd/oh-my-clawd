@@ -1,4 +1,4 @@
-import { millisecondsPerSecond, ticketHistoryGrep, ticketHistoryLimits, ticketIdsInBranch, ticketIdsInRelease, ticketIdsInSubject, ticketReleaseSubject, ticketRevertSubject, ticketRevertTarget, ticketVersionTag } from '../words.ts'
+import { isReleaseTag, millisecondsPerSecond, ticketHistoryGrep, ticketHistoryLimits, ticketIdsInBranch, ticketIdsInRelease, ticketIdsInSubject, ticketReleaseSubject, ticketRevertSubject, ticketRevertTarget } from '../words.ts'
 import type { RefRow } from './parse.ts'
 import type { Cache, GitRead } from './read.ts'
 import { tryGit, type Git } from './run.ts'
@@ -193,8 +193,9 @@ async function readHistory(git: Git, cwd: string, kept: TicketHistoryCache, read
   const trunk = await keepWalk(kept, 'trunk', key, () => walk(git, cwd, since, heads))
   if (trunk === undefined) return { complete: false }
   const signed = read.specs.filter(spec => spec.tagPrefix !== undefined)
+  const lanesWithTags = signed.length ? signed : read.specs
   const releases = read.refs.filter(ref => ref.kind === 'tag').flatMap(ref => {
-    const lanes = (signed.length === 0 && ticketVersionTag.test(ref.name) ? read.specs : signed.filter(spec => ref.name.startsWith(spec.tagPrefix!))).map(spec => spec.id)
+    const lanes = lanesWithTags.filter(spec => isReleaseTag(ref.name, spec.tagPrefix)).map(spec => spec.id)
     return lanes.length === 0 ? [] : [{ ref, lanes }]
   })
   const open = new Map(read.branches.filter(branch => branch.ahead > 0).map(branch => [branch.name, branch.sha]))

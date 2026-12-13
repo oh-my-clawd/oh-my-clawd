@@ -49,7 +49,7 @@ export type Heartbeat = {
   model?: string
   contextPercent?: number
   agents: ({ id: string; name: string; status: Actor['status']; failure?: Failure; type?: string }
-    & Pick<Actor, 'description' | 'briefTicket' | 'briefTickets' | 'startedAt' | 'statusSince' | 'doing' | 'activity' | 'lastToolSince'>)[]
+    & Pick<Actor, 'description' | 'briefTicket' | 'briefTickets' | 'ticket' | 'startedAt' | 'statusSince' | 'doing' | 'activity' | 'lastToolSince'>)[]
   /** Backlog 19: the app's id for this chat (`local_…`) and for the chat that started it, from the app's own record. */
   parentSession?: string
   /** Build 5: what this chat and its agents ask the person now (permission prompts, questions), so other chats draw them as signals. */
@@ -155,8 +155,8 @@ export function heartbeatOf(actors: readonly Actor[], session: string | undefine
       .filter(actor => own.has(actor.id))
       .sort((a, b) => isActive(b) - isActive(a))
       .slice(0, helperLimits.heartbeat)
-      .map(({ id, name, status, failure, agentType, description, briefTicket, briefTickets, startedAt, statusSince, lastToolSince, doing, activity }) =>
-        ({ id, name, status, ...(status === 'failed' ? { failure } : {}), type: agentType, description, briefTicket, briefTickets, startedAt, statusSince, lastToolSince,
+      .map(({ id, name, status, failure, agentType, description, briefTicket, briefTickets, ticket, startedAt, statusSince, lastToolSince, doing, activity }) =>
+        ({ id, name, status, ...(status === 'failed' ? { failure } : {}), type: agentType, description, briefTicket, briefTickets, ticket, startedAt, statusSince, lastToolSince,
           doing: doing === undefined ? undefined : { ...doing, activity }, activity })),
     ...(session && parentSession ? { parentSession } : {}),
     ...(asks.length === 0 ? {} : { asks: asks.map(ask => ({ ...ask })) }),
@@ -237,6 +237,7 @@ export function parseHeartbeat(text: string, legacy?: (row: Record<string, unkno
       if (agent === null || typeof agent !== 'object' || typeof agent.id !== 'string' || !STATUSES.includes(String(agent.status))) return []
       const briefTickets = Array.isArray(agent.briefTickets) ? agent.briefTickets.filter(isHelperTicketId) : undefined
       return [{ id: agent.id, name: typeof agent.name === 'string' ? agent.name : 'agent', status: agent.status as Actor['status'], ...failureIn(agent.status, agent.failure), ...(typeof agent.type === 'string' && agent.type !== '' ? { type: agent.type.slice(0, 40) } : {}), ...(typeof agent.description === 'string' && agent.description.trim() !== '' ? { description: agent.description.trim().slice(0, helperLaunch.labelChars) } : {}), ...(typeof agent.briefTicket === 'string' ? { briefTicket: agent.briefTicket } : {}),
+        ...(isHelperTicketId(agent.ticket) ? { ticket: agent.ticket } : {}),
         ...(briefTickets === undefined ? {} : { briefTickets }), ...(typeof agent.startedAt === 'number' && Number.isFinite(agent.startedAt) ? { startedAt: agent.startedAt } : {}),
         ...(finite(agent.statusSince) ? { statusSince: agent.statusSince } : {}), ...(finite(agent.lastToolSince) ? { lastToolSince: agent.lastToolSince } : {}),
         ...(isDoing(agent.doing) ? { doing: agent.doing } : {}), ...(isActivity(agent.activity) ? { activity: agent.activity } : {}) }]
@@ -322,6 +323,7 @@ export function chatActors(beats: readonly Heartbeat[], self: string | undefined
     ...(agent.description === undefined ? {} : { description: agent.description }),
     ...(agent.briefTicket === undefined ? {} : { briefTicket: agent.briefTicket }),
     ...(agent.briefTickets === undefined ? {} : { briefTickets: agent.briefTickets }),
+    ...(agent.ticket === undefined ? {} : { ticket: agent.ticket }),
     ...(agent.startedAt === undefined ? {} : { startedAt: agent.startedAt }),
     ...(agent.doing === undefined ? {} : { doing: agent.doing }),
     ...((agent.activity ?? agent.doing?.activity) === undefined ? {} : { activity: agent.activity ?? agent.doing?.activity }),

@@ -4,10 +4,10 @@ import { readOnlyGitEnv, settlesWithin, type Io, type GitRun } from '../src/git/
 import { linesOf, tellPlatform } from '../src/git/parse.ts'
 import { ancestorsOf, isInsideAny, newCache, readGit, type Cache, type GitRead, type ReadFailed } from '../src/git/read.ts'
 import { readTicketCommits, type TaggedTips, type TicketHistory } from '../src/git/ticket-history.ts'
-import { buildYard, failedYard, firstStartOf, yardEvents } from '../src/model.ts'
+import { buildYard, failedYard, firstStartOf, withSetup, yardEvents } from '../src/model.ts'
 import { hearDeploy, type DeployLandings } from '../src/deploy.ts'
 import { isYardLanding } from '../src/yard-branches.ts'
-import { answerSetup, guideFolderChanged, guidedAsk, guidedChoice, guidedStep, guidedText, setupAnswer, setupOf, setupOwnerOf, setupStep, suggestedLanes, type GuideSettings, type GuidePlace, type SetupChoice, type SetupOwner, type SetupStep } from '../src/setup.ts'
+import { answerSetup, guideFolderChanged, guidedAsk, guidedChoice, guidedStep, guidedText, setupAnswer, setupLaneIds, setupLanes, setupOf, setupOwnerOf, setupStep, suggestedLanes, type GuideSettings, type GuidePlace, type SetupChoice, type SetupOwner, type SetupStep } from '../src/setup.ts'
 import { decisionsOf } from '../src/decisions.ts'
 import { bandPressDecision, orchestrate } from '../src/tickets.ts'
 import { isQuietPress, quietSpell, repositoryWorkAt } from '../src/quiet.ts'
@@ -15,8 +15,9 @@ import { crewWords, guidedMessage, guidedWords, guidePrompt } from '../src/words
 import { agentsListed, dailyUses, forgetContext, newCrew, usageSeen, type Crew } from '../src/events.ts'
 import { BEAT_MS, DROP_MS, LAST_SEEN_MS, fileName, heartbeatOf, parseHeartbeat, repoKey, transcriptPath, type Heartbeat } from '../src/heartbeat.ts'
 import { JANITOR_LOG } from '../src/janitor.ts'
-import { linesForAppend, missingStoreFile, optionalText, reserveTicketId } from './store.ts'
-import { bandCard, closeIdPrefixLength, compactToast, crewLimits, feedbackWords, firstStartWords,heartbeatTimerGraceMs, heartbeatWriteMs, hiddenStoreCheckMs, identityLimits, isCompactPoint, noDrift, partyWords, seenForMs, readWords, sessionsCheckMs, setupClaimTimeoutMs, setupWords, snapInboxLine, snapWords, storeCheckMs, thresholds, ticketBand, ticketBriefing, ticketIdsInRelease, ticketList, ticketPromptV2, ticketSaid, ticketSweep, ticketTold, ticketToolV2, ticketTyped, ticketUntracked, ticketVersionTag, ticketWaitNudge, toolSaid, trackWarnings, transcriptLimits, words } from '../src/words.ts'
+import { isStoreKey, storeFolder } from '../src/store-folder.ts'
+import { missingStoreFile, optionalText, reserveTicketId } from './store.ts'
+import { bandCard, closeIdPrefixLength, compactToast, crewLimits, feedbackWords, firstStartWords,heartbeatTimerGraceMs, heartbeatWriteMs, hiddenStoreCheckMs, identityLimits, isCompactPoint, isReleaseTag, noDrift, partyWords, seenForMs, readWords, sessionsCheckMs, setupClaimTimeoutMs, setupWords, snapInboxLine, snapWords, storeCheckMs, thresholds, ticketBand, ticketBriefing, ticketIdsInRelease, ticketList, ticketPromptV2, ticketSaid, ticketSweep, ticketTold, ticketToolV2, ticketTyped, ticketUntracked, ticketWaitNudge, toolSaid, trackWarnings, transcriptLimits, words } from '../src/words.ts'
 import { untrackedBranch } from '../src/untracked.ts'
 import { freshWatch, hasOpenAsk, needsNudge, textLeavesWait, toolLeavesWait, toolWait, type TurnWatch } from '../src/waitnudge.ts'
 import { batchesOf, inboxOf, isDirectorChat, isModRepo, parseSeen, parseSnapMeta, SEEN_FILE, seenText, shortId, snapFiles, snapFolderName, unseenSnaps, versionOf, type Shown, type Snap, type SnapSource } from '../src/snaps.ts'
@@ -24,7 +25,7 @@ import { answerIs, appDelivery, askedEvent, askOf, claimedDeliveryMessage, close
 import { answeredFact, branchFacts, briefingOf, candidatesOf, commandOf, firstReleaseAt, goKey, hasNoButtons, heldCandidates, heldPresses, isClosedAsk, HOLD_MS, yardListText, mergedSweepTickets, mergeTicketLogs, planAnswer, pressBriefing, sentEvent, startAsksClosed, ticketAction, ticketAnswerText, ticketBranch, ticketBranches, ticketHistorySince, ticketsOf, ticketsOnFrom, ticketToolAction, TICKET_SCHEMA, type Command, type ToolContext, type Told } from '../src/tickets.ts'
 import type { Ticket, TicketBy, TicketEvent, TicketRider, Tickets, TicketTarget } from '../types/tickets.ts'
 import { askEntry, branchEntries, cappedLines, chatEntries, chatEntry, committers, digestOf, eventCount, gitEntries, goneBranches, helperStarted, isDigestEntry, launchedHelperId, launchedSessionId, LOG_SHOWN, mergeSharedLogs, parseLogEntry, routineEntry, sameLog, ticketEntry, updateLogLines, worldEntries, type GitTips, type LogEntry } from '../src/sharedlog.ts'
-import type { HelperTickets } from '../src/ticket-workers.ts'
+import { helperLaunchTicket, openHelperTickets, type HelperTickets } from '../src/ticket-workers.ts'
 import { orchestratorEvent, sessionRows, sessionsOf, type AppSession } from '../src/roster.ts'
 import { isDesktopId, resolveStoredSessions, sessionIdOf } from '../src/session-ids.ts'
 import { readCrewTitles, type TitleCache } from './crew-titles.ts'
@@ -175,11 +176,12 @@ export async function dropScratch($: EngineInterface): Promise<void> {
 const scratchName = /^oh-my-clawd-([0-9a-z]{8})[0-9a-z]{0,6}$/
 let scratchSwept = false
 
-/** Only a folder shaped like the bare repository `git init --bare` makes here (a HEAD file and an objects folder) is ours. */
+/** A scratch has a bare repo's HEAD and objects. merge-tree writes objects there without creating refs. */
 async function isScratchShaped($: EngineInterface, folder: string): Promise<boolean> {
   try {
     await Promise.all([$.fs.stat(`${folder}/HEAD`), $.fs.stat(`${folder}/objects`)])
-    return true
+    const refs = await runGit($, ['--git-dir=.', 'for-each-ref', '--count=1', '--format=%(refname)'], folder)
+    return refs.exitCode === 0 && refs.stdout === '' && refs.stderr === ''
   } catch { return false }
 }
 
@@ -203,7 +205,7 @@ async function sweepScratch($: EngineInterface, root: string): Promise<void> {
     for (const line of said.split(/\r?\n/).map(line => line.trim())) {
       if (isListing && !line.endsWith('/')) continue // A file, not a folder.
       const name = isListing ? line.slice(0, -1) : line
-      // Name, age and shape are checked right before each delete, so nothing else in the temp folder is ever touched.
+      // Check the name, age, bare shape and absence of refs before each delete.
       const stamp = scratchName.exec(name)?.[1]
       const made = stamp === undefined ? NaN : parseInt(stamp, 36)
       if (Number.isFinite(made) && Date.now() - made > thresholds.scratchKeepMs && await isScratchShaped($, `${root}/${name}`)) {
@@ -537,7 +539,7 @@ function compose(now: number, isTick = false): void {
   if (read.ok) yard.lastWorkedAt = Math.max(repositoryWorkAt(yard, recordedBeats), held.yard?.lastWorkedAt ?? 0)
   if (!read.ok && common !== undefined && common === storeCommon && read.outside && setupOwner?.guided) {
     yard.setup = setup
-    yard.lanes = (setup?.lanes ?? []).map((name, i) => ({ id: `setup-${i + 1}`, name, hasNoUat: true }))
+    yard.lanes = setupLanes(setup)
     yard.tickets = ticketsOf({ now, isOn: ticketsOn, events: ticketEvents, decisions: [], work: [] })
     Object.assign(yard, decisionsOf({ now, session, events: logEvents, beats: [], actors: [], work: [], lanes: [], clashes: [], trunk: '' }))
   }
@@ -1310,18 +1312,25 @@ async function beatFolder($: EngineInterface, repo = repoOfHeld()): Promise<stri
   if (repo === undefined) return undefined
   const dir = await claudeDir($)
   if (dir === undefined) return undefined
-  const fresh = `${dir}/oh-my-clawd/${repoKey(repo.common)}`
-  const old = `${dir}/oh-my-clawd/${repoKey(repo.common, 'win32')}`
-  if (fresh === old) return fresh
-  // Case-sensitive systems used to key on the lowercased path: keep an existing store found there.
-  const known = storeChoice.get(fresh)
+  const common = repo.common
+  const key = dir + '\0' + common
+  const known = storeChoice.get(key)
   if (known !== undefined) return known
-  const pick = await namesIn($, fresh) === undefined && await namesIn($, old) !== undefined ? old : fresh
-  storeChoice.set(fresh, pick)
+  const pick = storeFolder(dir + '/oh-my-clawd', common, {
+    hasFolder: async path => {
+      try { await $.fs.list(path); return true } catch (error) {
+        if (missingStoreFile(error)) return false
+        throw error
+      }
+    },
+    read: path => optionalText($, path),
+    publish: (folder, path, text) => publishStoreFile($, folder, path, text),
+  }).catch(error => { storeChoice.delete(key); throw error })
+  storeChoice.set(key, pick)
   return pick
 }
 
-const storeChoice = new Map<string, string>()
+const storeChoice = new Map<string, Promise<string>>()
 
 /** Moves a file over another in one step, so a reader never sees half of it. */
 async function moveOver($: EngineInterface, from: string, to: string): Promise<boolean> {
@@ -1340,13 +1349,39 @@ async function moveOver($: EngineInterface, from: string, to: string): Promise<b
   return false
 }
 
-async function replaceLog($: EngineInterface, file: string, text: string, repo: Repo | undefined, live: () => boolean = () => true): Promise<void> {
+async function replaceLog($: EngineInterface, file: string, text: string, repo: Repo | undefined): Promise<void> {
   const tmp = `${file}.tmp`
   if (repo !== undefined && !await stillHere($, repo)) throw Error()
   await $.fs.write(tmp, text)
   // A failed move leaves the original intact, so never retry by truncating it.
-  if (!live() || (repo !== undefined && !await stillHere($, repo)) || !live() || !await moveOver($, tmp, file)) throw Error()
+  if ((repo !== undefined && !await stillHere($, repo)) || !await moveOver($, tmp, file)) throw Error()
   populatedFolders.add(file.slice(0, file.lastIndexOf('/')))
+}
+
+// Two copies of the mod can share a session. Stage privately and rebuild from the
+// latest text on conflict. The final read and move are still separate operations.
+async function appendLines($: EngineInterface, file: string, repo: Repo | undefined,
+  merge: (previous: string[]) => string[] | undefined, live: () => boolean = () => true): Promise<void> {
+  const tmp = `${file}.${Math.random().toString(36).slice(2)}.tmp`
+  let disk = await optionalText($, file)
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    const lines = merge(disk?.split('\n').filter(line => line.trim() !== '') ?? [])
+    if (lines === undefined) return
+    if (repo !== undefined && !await stillHere($, repo)) throw Error()
+    await $.fs.write(tmp, `${lines.join('\n')}\n`)
+    if (!live() || (repo !== undefined && !await stillHere($, repo))) throw Error()
+    const latest = await optionalText($, file)
+    if (!live()) throw Error()
+    if (latest !== disk) {
+      disk = latest
+      continue
+    }
+    if (!await moveOver($, tmp, file)) throw Error()
+    populatedFolders.add(file.slice(0, file.lastIndexOf('/')))
+    storeCache.delete(file)
+    return
+  }
+  throw Error()
 }
 
 async function retireObserver($: EngineInterface, repo: Repo): Promise<void> {
@@ -1665,9 +1700,9 @@ async function readSetup($: EngineInterface, dir: string, common: string, hasTra
     storedFiles($, `${dir}/setup`, '.jsonl'), storedText($, setupOwnerPath(dir)),
   ])
   if (storeCommon !== common) return
-  setupRun = setupOf(files)
   const saved = setupOwnerOf(owner)
-  setup = saved?.carried ? { ...saved.carried, ...setupRun.settings } : setupRun.settings
+  setupRun = setupOf(files, saved?.carried)
+  setup = setupRun.settings
   const resolved = saved && resolveStoredSessions(saved, desktopAliases)
   setupOwner = resolved?.session ? resolved : undefined
   if (hasTracks && !saved && setup?.steer !== false) await ensureSetupOwner($, common, dir)
@@ -1682,8 +1717,8 @@ function ensureSetupOwner($: EngineInterface, common: string, dir: string): Prom
   return attempt
 }
 
-/** Publish a complete setup value only if the destination is still absent. */
-async function publishSetupFile($: EngineInterface, dir: string, path: string, text: string): Promise<boolean> {
+/** Publish a complete store value only if the destination is still absent. */
+async function publishStoreFile($: EngineInterface, dir: string, path: string, text: string): Promise<boolean> {
   const env = { OMC_SETUP_DIR: dir, OMC_SETUP_PATH: path, OMC_SETUP_CLAIM: text }
   const argv = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)
     ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
@@ -1704,17 +1739,17 @@ async function guidePointer($: EngineInterface, id: string) {
   return base && `${base}/oh-my-clawd/guide-${fileName(id)}`
 }
 
-async function priorGuide($: EngineInterface, repo: Repo, id: string) {
+async function priorGuide($: EngineInterface, repo: Repo, currentDir: string, id: string) {
   const file = await guidePointer($, id)
   const key = file && await optionalText($, file)
-  if (!key || key === repoKey(repo.common) || !/^[0-9a-f]{8}$/.test(key)) return
+  if (!key || !isStoreKey(key) || currentDir.endsWith('/' + key)) return
   const base = await claudeDir($)
   if (!base) return
   const dir = `${base}/oh-my-clawd/${key}`
   const owner = setupOwnerOf(await optionalText($, setupOwnerPath(dir)))
   if (!owner?.guided || owner.session !== id) return
-  const run = setupOf(await storedFiles($, `${dir}/setup`, '.jsonl'))
-  const answers = { ...owner.carried, ...run.settings }
+  const run = setupOf(await storedFiles($, `${dir}/setup`, '.jsonl'), owner.carried)
+  const answers = run.settings ?? {}
   if (run.next && answers.guide !== 'Skip' && !(answers.delivery && answers.release !== undefined)) {
     if (guideFolderChanged(answers, repo.cwd, true)) answers.moved = true
     return { carried: answers, openedWithFiles: owner.openedWithFiles }
@@ -1731,13 +1766,13 @@ async function claimSetup($: EngineInterface, common: string, dir: string): Prom
     const at = await $.clock.now()
     if (storeCommon !== common) return
     const guided = !(held?.read.ok && held.read.hasTrackFile) && !setupRun.settings
-    const prior = guided ? await priorGuide($, repo, by.session) : undefined
+    const prior = guided ? await priorGuide($, repo, dir, by.session) : undefined
     const openedWithFiles = prior?.openedWithFiles ?? (!!repo.cwd &&
       (await namesIn($, repo.cwd))?.some(name => name !== '.git') === true)
     const claim = JSON.stringify({ session: by.session, name: by.name, at,
       ...(guided ? { guided: true, openedWithFiles, carried: prior?.carried } : {}) })
     if (!await stillHere($, repo)) return
-    await publishSetupFile($, `${dir}/setup`, setupOwnerPath(dir), claim)
+    await publishStoreFile($, `${dir}/setup`, setupOwnerPath(dir), claim)
     await readSetup($, dir, common)
   } catch {}
 }
@@ -1757,7 +1792,8 @@ function guidePlace(): GuidePlace {
 }
 
 function currentGuideStep() {
-  return setupRun.next && !(held?.read.ok && held.read.hasTrackFile) ? guidedStep(setup ?? {}, guidePlace()) : undefined
+  if (!setupRun.next || held?.read.ok && held.read.hasTrackFile || setup?.guide === 'Skip') return
+  return setupRun.next === 'approvals' ? 'approvals' : guidedStep(setup ?? {}, guidePlace())
 }
 
 function guideMovedHere(repo: Repo): boolean {
@@ -1802,12 +1838,12 @@ async function advanceGuide($: EngineInterface, repo: Repo, input?: Record<strin
     const pointer = await guidePointer($, by.session)
     if (!pointer || !await stillHere($, repo)) return
     // Returning to an earlier folder can find this same chat's older claim.
-    const prior = await priorGuide($, repo, by.session)
+    const prior = await priorGuide($, repo, dir, by.session)
     if (prior && Object.entries(prior.carried).some(([key, value]) =>
       JSON.stringify(value) !== JSON.stringify(setup?.[key as keyof GuideSettings]))) {
       if (!await writeSetup($, repo.common, prior.carried, undefined, true)) return
     }
-    await replaceLog($, pointer, repoKey(repo.common), repo)
+    await replaceLog($, pointer, dir.slice(dir.lastIndexOf('/') + 1), repo)
     if (setup?.role) {
       if (!await storedText($, `${dir}/tickets/switch.json`) && !await setTickets($, true, repo)) return
       await readTicketLog($, repo)
@@ -1877,7 +1913,7 @@ async function advanceGuide($: EngineInterface, repo: Repo, input?: Record<strin
       reply = ticketSaid.orchestrating
       input = undefined
     }
-    if (!await writeSetup($, repo.common, answer, undefined, true)) return ticketSaid.notWritten
+    if (!await writeSetup($, repo.common, answer, step === 'approvals' ? 'approvals' : undefined, true)) return ticketSaid.notWritten
   }
 }
 
@@ -1888,7 +1924,7 @@ export async function firstSetup($: EngineInterface): Promise<FirstSetup | undef
   if (!repo || !read || (read.ok && read.hasTrackFile) || !setupRun.next) return
   const dir = await beatFolder($, repo)
   if (!dir || storeCommon !== repo.common) return
-  if (!setupOwner && !setupRun.settings) await ensureSetupOwner($, repo.common, dir)
+  if (!setupOwner && (!setupRun.settings || setupRun.next === 'approvals')) await ensureSetupOwner($, repo.common, dir)
   if (setupOwner?.guided) {
     if (guideNeedsSync(repo)) await syncGuide($, repo)
     return
@@ -1904,14 +1940,15 @@ export async function firstSetup($: EngineInterface): Promise<FirstSetup | undef
 }
 
 /** Called by first-run and Crew set-up when the person chooses an answer. */
-export function recordSetup($: EngineInterface, input: unknown, first: FirstSetup | undefined, common: string | undefined): Promise<boolean> {
+export function recordSetup($: EngineInterface, input: unknown, first: FirstSetup | 'approvals' | undefined, common: string | undefined): Promise<boolean> {
   if (partyOn()) return Promise.resolve(false)
   const step = setupWriting.then(() => writeSetup($, common, input, first))
   setupWriting = step.catch(() => undefined)
   return step
 }
 
-async function writeSetup($: EngineInterface, common: string | undefined, input: unknown, first?: FirstSetup, guided = false): Promise<boolean> {
+async function writeSetup($: EngineInterface, common: string | undefined, input: unknown, source?: FirstSetup | 'approvals', guided = false): Promise<boolean> {
+  const first = typeof source === 'object' ? source : undefined
   const repo = await currentRepo($, true)
   const read = held?.read
   if (repo === undefined || !read || common !== repo.common || (first && (!read.ok || first.common !== common))) return false
@@ -1919,8 +1956,8 @@ async function writeSetup($: EngineInterface, common: string | undefined, input:
   if (dir === undefined) return false
   const by = await byThis($)
   if (by === undefined) return false
+  if (!guided) await readSetup($, dir, repo.common)
   if (first && read.ok) {
-    await readSetup($, dir, read.common)
     if (setupStep(setupOwner, setupRun, by.session, read.hasTrackFile) !== first.step) return false
   }
   const at = await $.clock.now()
@@ -1929,6 +1966,7 @@ async function writeSetup($: EngineInterface, common: string | undefined, input:
   const card = !guided && !first && setupOwner?.guided
   if (card && answer.lanes && !answer.crew) answer.crew = guidedWords.crew.options[1]
   if (card && answer.crew === guidedWords.crew.options[0] && setup?.proposed?.length && !setup.lanes?.length) answer.lanes = setup.proposed
+  if (answer.lanes && !(guided && answer.laneIds)) answer.laneIds = setupLaneIds(answer.lanes, setupRun)
   if (card && answer.release !== undefined) answer.delivery = guidedWords.delivery.options[answer.release === null ? 0 : 1]
   let old: string
   try { old = (await optionalText($, file)) ?? '' } catch { return false }
@@ -1940,7 +1978,9 @@ async function writeSetup($: EngineInterface, common: string | undefined, input:
     await noteLog($, [ticketEntry(event)!], repo)
   }
   if (!guided && answer.steer === true && !(await promoteOrchestrator($, whoOf(by), repo.common))) return false
-  const whole = `${old.trim() === '' ? '' : `${old.trimEnd()}\n`}${JSON.stringify({ at, answer, step: guided ? 'guided' : first?.step })}\n`
+  // An empty approvals answer is a Skip, including in the guide and the narrow Crew form.
+  const step = source === 'approvals' ? source : guided ? 'guided' : first?.step
+  const whole = `${old.trim() === '' ? '' : `${old.trimEnd()}\n`}${JSON.stringify({ at, answer, step })}\n`
   try { await replaceLog($, file, whole, repo) } catch { return false }
   storeCache.delete(file)
   if (card && lead) {
@@ -2053,13 +2093,10 @@ async function appendLog($: EngineInterface, events: readonly DecisionEvent[], n
   const file = `${dir}/decisions/${logName(session)}`
   const lines = events.map(one => JSON.stringify(one))
   const step = writing.then(async () => {
-    const previous = await linesForAppend($, file)
-    const kept = prunedLines([...previous, ...lines], now, storeCommon === repo.common ? logEvents : [])
-    const whole = `${kept.join('\n')}\n`
     // Release a claim in the log where it was made, even if this chat has since changed folders.
     const releasing = events.length === 1 && events[0].kind === 'delivery-released'
-    await replaceLog($, file, whole, releasing ? undefined : repo)
-    storeCache.delete(file)
+    await appendLines($, file, releasing ? undefined : repo, previous =>
+      prunedLines([...previous, ...lines], now, storeCommon === repo.common ? logEvents : []))
     if (storeCommon === repo.common) logEvents = mergeLogs([logEvents.map(one => JSON.stringify(one)).join('\n'), lines.join('\n')])
   })
   writing = step.catch(() => undefined)
@@ -2366,6 +2403,7 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
     if (repo === undefined) return { isRecorded: false, isDelivered: false, why: readWords.couldNotRead }
     if (repo.common !== common) return { isRecorded: false, isDelivered: false, why: noDrift.wrongRepo }
     const { id, version, revision } = readWaitKey(key)
+    const seen = held?.yard && bandPressDecision(held.yard, id)
     const quiet = isQuietPress(id)
     if (quiet) {
       if (!await readSwitch($, repo)) return { isRecorded: false, isDelivered: false, why: noDrift.notOpen }
@@ -2377,6 +2415,9 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
     if (!await stillHere($, repo)) return { isRecorded: false, isDelivered: false, why: noDrift.wrongRepo }
     compose(now)
     const decision = held?.yard && bandPressDecision(held.yard, id)
+    if (seen && decision && (seen.session !== decision.session || seen.ticket !== decision.ticket || seen.title !== decision.title)) {
+      return { isRecorded: false, isDelivered: false, why: noDrift.changed }
+    }
     const by = await byThis($, repo)
     if (by === undefined) return { isRecorded: false, isDelivered: false, why: noDrift.notRecorded }
     const production = decision?.isProduction === true || decision?.options?.[0] === CONFIRM_IN_CHAT
@@ -2392,7 +2433,7 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
     const settings = setup ?? {}
     const choiceAnswer = guide && ask ? guidedChoice(ask.step, choice, settings, repo.cwd) : undefined
     const after = choiceAnswer && { ...settings, ...choiceAnswer }
-    const next = after && guidedStep(after, guidePlace())
+    const next = after && step !== 'approvals' ? guidedStep(after, guidePlace()) : undefined
     const order = ask && after ? [guidedMessage(ask.step, choice, settings), guidePrompt(next, after)].filter(Boolean).join('\n') : undefined
     const text = quiet ? ticketBand.quietOrder : order ? `${receipt}\n${order}` : receipt
     const plan = pressPlan(decision, id, version, choice, now, by, logEvents, to, text, held?.yard?.decisions, revision)
@@ -2618,7 +2659,7 @@ export async function switchOnFirst($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
   if (!await stillHere($, repo) || await optionalText($, file) !== undefined || !await stillHere($, repo)) return
   const text = JSON.stringify({ on: true, at: now })
-  if (!await publishSetupFile($, dir, file, text).catch(() => false)
+  if (!await publishStoreFile($, dir, file, text).catch(() => false)
     && await optionalText($, file) === undefined && await stillHere($, repo)) {
     // The engine can stage the file when the host publisher cannot write it. Move-Item without Force keeps any explicit choice.
     let published = false
@@ -2719,12 +2760,8 @@ async function appendTicketLog($: EngineInterface, events: readonly TicketEvent[
   const file = `${dir}/${logName(session)}`
   const lines = events.map(one => JSON.stringify(one))
   const step = ticketWriting.then(async () => {
-    const previous = await linesForAppend($, file)
-    const kept = [...previous, ...lines]
-    const whole = `${kept.join('\n')}\n`
-    await replaceLog($, file, whole, repo)
+    await appendLines($, file, repo, previous => [...previous, ...lines])
     if (storeCommon === repo.common) ticketEvents = mergeTicketLogs([ticketEvents.map(one => JSON.stringify(one)).join('\n'), lines.join('\n')])
-    storeCache.delete(file)
   })
   ticketWriting = step.catch(() => undefined)
   try {
@@ -2864,6 +2901,7 @@ async function composeTicketGit($: EngineInterface, now: number): Promise<void> 
 async function readTicketGit($: EngineInterface, cwd: string, cache: Cache, read: GitRead, now: number,
   events: readonly TicketEvent[], decisionEvents: readonly DecisionEvent[], previous?: TicketGit): Promise<TicketGit> {
   if (!events.some(one => one.kind === 'added')) return {}
+  read = withSetup(read, setup)
   const ticketHistory = await readTicketCommits((argv, at) => runGit($, argv, at), cwd, cache, read, ticketHistorySince(events, decisionEvents)) ?? previous?.ticketHistory
   const tagged = new Map<string, Map<string, number | undefined>>()
   // Linked tips may predate the walk. Ask Git about those tips directly,
@@ -2881,7 +2919,7 @@ async function readTicketGit($: EngineInterface, cwd: string, cache: Cache, read
       ticketHistory?.covered.has(tip) || ticketHistory?.reverted?.has(tip)) continue
     for (const { id, tagPrefix } of read.specs) {
       if ((ticket.lane !== undefined && ticket.lane !== id) || (hasPrefixes && tagPrefix === undefined)) continue
-      const refs = read.refs.filter(ref => ref.kind === 'tag' && (tagPrefix === undefined ? ticketVersionTag.test(ref.name) : ref.name.startsWith(tagPrefix)))
+      const refs = read.refs.filter(ref => ref.kind === 'tag' && isReleaseTag(ref.name, tagPrefix))
       if (refs.length === 0) continue
       const key = JSON.stringify([read.common, tip, refs.map(ref => [ref.name, ref.sha, ref.at])])
       if (!tagAsked.has(key)) {
@@ -3247,7 +3285,8 @@ async function retryHeld($: EngineInterface, repo: Repo): Promise<void> {
   try {
     // Unclear tries are counted per press: a fresh answer on the ticket (an 'answered' row) starts the count again.
     const unclearTries = (id: string): number => ticketEvents.reduce((n, row) => row.id !== id || (row.kind !== 'answered' && row.kind !== 'sent') || row.decision !== '' ? n : row.kind === 'answered' ? 0 : row.why === noDrift.unconfirmedDelivery ? n + 1 : n, 0)
-    for (const one of heldPresses(ticketEvents).filter(one => one.decision === '' && one.by.session === who.session && !(one.why === noDrift.unconfirmedDelivery && unclearTries(one.id) >= thresholds.unclearDeliveryTries)).slice(0, 5)) {
+    const now = await $.clock.now()
+    for (const one of heldPresses(ticketEvents, now).filter(one => one.decision === '' && one.by.session === who.session && !(one.why === noDrift.unconfirmedDelivery && unclearTries(one.id) >= thresholds.unclearDeliveryTries)).slice(0, 5)) {
       const ticket = yard.tickets?.list.find(row => row.id === one.id)
       if (ticket === undefined) continue
       const is = answerIs(one.choice)
@@ -3302,7 +3341,7 @@ export async function ticketPromptNote($: EngineInterface): Promise<string | und
     }
     await readTicketLog($)
     const who = held?.yard?.roster?.orchestrator ?? held?.yard?.tickets?.orchestrator
-    const prompt = ticketPromptV2(who?.name === undefined ? undefined : shortName(who.name))
+    const prompt = ticketPromptV2(who?.name === undefined ? undefined : shortName(who.name), liveYard()?.setup?.approvals)
     const release = held?.yard?.setup?.release
     return who?.session === session && release ? `${prompt}\n${setupWords.releasePrompt(release)}` : prompt
   } catch {
@@ -3356,7 +3395,7 @@ export async function noteGitWrite($: EngineInterface): Promise<void> {
 // ---- The shared log (T35) ------------------------------------------------------
 // One plain line for each thing that happened here, written by every chat's mod from what it
 // already sees and read by every chat: <repo folder>/log/<session>.jsonl, outside the tracked
-// tree, one writer per file, capped. What decides it is in src/sharedlog.ts.
+// tree, one file per session, capped. What decides it is in src/sharedlog.ts.
 
 let sharedEntries: LogEntry[] = []
 /** Helper starts, and start cards that recorded the chat they launched (T288). */
@@ -3368,7 +3407,7 @@ let sharedWriting: Promise<unknown> = Promise.resolve()
 let chatsBefore: Map<string, TicketBy> | undefined
 let branchLog: LogEntry[] = []
 let hasStarted = false
-/** The orchestrator's digest covers what came after this moment (the last turn's, or when this chat's mod first looked). */
+/** The last turn or first look. The digest also checks just before it for late writes. */
 let digestAt: number | undefined
 /** Reported occurrences still in the merged Log, including rows counted in the digest's overflow. */
 let digestDelivered = new Map<string, number>()
@@ -3411,23 +3450,23 @@ async function noteLog($: EngineInterface, logged: readonly LogEntry[], repo = r
     if (folder === undefined || session === undefined) return
     const file = `${folder}/log/${logName(session)}`
     const step = sharedWriting.then(async () => {
-      const previous = await linesForAppend($, file)
-      // T343: git events read before a reload or store reset are dropped; checked after the slow read, just before the write.
-      const entries = reset === logReset ? [...logged, ...gitEvents] : logged
-      const log: string[] = [], diagnostics: string[] = []
-      for (const line of previous) {
-        if (isCompactDiagnostic(line) && parseLogEntry(line) === undefined) diagnostics.push(line)
-        else log.push(line)
-      }
-      const { lines, changed } = entries.length === 0 ? { lines: log, changed: [] }
-        : updateLogLines(log, entries, storeCommon === repo.common ? sharedEntries : [])
-      if (diagnostic === undefined && !changed.length) return
-      if (diagnostic !== undefined) diagnostics.push(diagnostic)
-      // Diagnostics share the file but have their own retention limit.
-      const kept = [...lines, ...cappedLines(diagnostics)]
-      const whole = `${kept.join('\n')}\n`
-      // T343: a reload while the temporary file was written drops this write, git events and all.
-      await replaceLog($, file, whole, repo, () => gitEvents.length === 0 || reset === logReset)
+      let changed: LogEntry[] = []
+      await appendLines($, file, repo, previous => {
+        // T343: drop stale git events after the read and guard against reloads during the write.
+        const entries = reset === logReset ? [...logged, ...gitEvents] : logged
+        const log: string[] = [], diagnostics: string[] = []
+        for (const line of previous) {
+          if (isCompactDiagnostic(line) && parseLogEntry(line) === undefined) diagnostics.push(line)
+          else log.push(line)
+        }
+        const update = entries.length === 0 ? { lines: log, changed: [] }
+          : updateLogLines(log, entries, storeCommon === repo.common ? sharedEntries : [])
+        changed = update.changed
+        if (diagnostic === undefined && !changed.length) return
+        if (diagnostic !== undefined) diagnostics.push(diagnostic)
+        // Diagnostics share the file but have their own retention limit.
+        return [...update.lines, ...cappedLines(diagnostics)]
+      }, () => gitEvents.length === 0 || reset === logReset)
       if (changed.length && storeCommon === repo.common) {
         const saved = changed.map(one => JSON.stringify(one)).join('\n')
         sharedEntries = mergeSharedLogs([sharedEntries.map(one => JSON.stringify(one)).join('\n'), saved])
@@ -3436,7 +3475,6 @@ async function noteLog($: EngineInterface, logged: readonly LogEntry[], repo = r
         ], Infinity).filter(isLaunch)
         isDirty = true
       }
-      storeCache.delete(file)
     })
     sharedWriting = step.catch(() => undefined)
     await step
@@ -3515,7 +3553,7 @@ export async function logDigestNote($: EngineInterface): Promise<string | undefi
     if (held.yard.tickets.orchestrator.session !== session) return undefined
     const now = await $.clock.now()
     await readSharedLog($)
-    const since = digestAt ?? now
+    const since = (digestAt ?? now) - thresholds.digestLookbackMs
     digestAt = now
     const unseen = sharedEntries.filter(one => digestDelivered.get(one.id) !== one.at)
     const note = digestOf(unseen, session, since)
@@ -3569,7 +3607,9 @@ export async function watchCall($: EngineInterface, tool: string, input: Record<
   const ticket = held?.yard?.actors.find(one => one.kind === 'this-chat')?.ticket
   if (tool === 'Agent' || tool === 'Task') {
     const parentTicket = loop === undefined ? ticket : held?.yard?.actors.find(one => one.id === loop)?.ticket ?? ticket
-    active.helper = helperStarted(`helper:${by.session}:${id}`, at, tool, input, whoOf(by), parentTicket)
+    active.helper = helperStarted(`helper:${by.session}:${id}`, at, tool, input, whoOf(by))
+    const open = openHelperTickets(held?.yard?.tickets?.list ?? [])
+    active.helper.ticket = helperLaunchTicket(open, active.helper.briefTickets ?? [], parentTicket)
     await noteLog($, [active.helper], repo)
   }
   if (tool === 'mcp__ccd_session__start_session') {

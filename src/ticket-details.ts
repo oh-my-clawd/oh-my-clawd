@@ -3,7 +3,7 @@ import { sourceBudget, ticketCardArt } from './draw/index.ts'
 import { escapeNeon } from './draw/neon.ts'
 import { fitPackedFacts, labelFactsControls, ownTitleRow, placeFactsSheet, type FactsControl } from './facts-row.ts'
 import { graphemes, textAdvance, textWidth } from './layout/text-width.ts'
-import { carFacts, type FleetCar, type FleetLane, type TicketScene } from './layout/tickets.ts'
+import { carFacts, TICKET_GRID_MIN, type FleetCar, type FleetLane, type TicketScene } from './layout/tickets.ts'
 import { raceSignalPose, ticketLanePartId } from './ticket-geometry.ts'
 import { age, ageAgo, captionLimits, decisionCard, ellipsis, overflowCount, overlayPaddingPx, raceCar, tallCard, ticket as ticketWords, ticketBand, ticketCard, ticketFacts, ticketFold, ticketLane, ticketName, ticketReplay, ticketSignal, ticketTab } from './words.ts'
 import type { Box, Scene } from '../types/scene.ts'
@@ -119,15 +119,20 @@ const tallDrops = ['folder', 'asked', 'why']
 export function placeTallTicketCard(picture: TicketPicture, rows: DetailRow[], cell: Cell, pane: Box, protectedPills: readonly Box[],
   controls: readonly FactsControl[], note?: string): TallTicketCard | undefined {
   const target = picture.cardTarget
-  if (!target || target.folded) return undefined
+  if (!target) return undefined
   const { width: dx, height: dy } = cell
+  // The slot width is rounded down to pixels. Recover the whole cells before reserving the side margins.
+  const paneColumns = Math.round(pane.w / dx)
+  if (target.folded && (pane.w >= TICKET_GRID_MIN || paneColumns < tallCard.sideMinColumns)) return undefined
   const lift = (box: Box) => ({ ...box, y: box.y + picture.top })
   const paint = paintBoxes(picture.scene, target.car, target.shift, true)
   const hull = lift(paint.sideTargets[0]!), sides = paint.sideTargets.map(lift)
   const anchorX = Math.min(...sides.map(box => box.x)), anchorY = Math.min(...sides.map(box => box.y))
   const anchor = { x: anchorX, y: anchorY, w: Math.max(...sides.map(rightOf)) - anchorX, h: Math.max(...sides.map(bottomOf)) - anchorY }
   const obstacles = [{ x: pane.x, y: 0, w: pane.w, h: dy }, ...protectedPills, ...paint.boxes.map(lift)]
-  const columns = decisionCard.columns, inset = 1 + Math.round(overlayPaddingPx / dx), w = columns * dx
+  const columns = target.folded ? Math.min(decisionCard.columns, paneColumns - 2) : decisionCard.columns
+  const firstColumn = Math.ceil(pane.x / dx) + 1, lastColumn = firstColumn + paneColumns - columns - 2
+  const inset = 1 + Math.round(overlayPaddingPx / dx), w = columns * dx
   const radius = ticketLane.radiusPx, gap = tallCard.standOff
   const fits = (box: Box) => box.x >= pane.x && rightOf(box) <= rightOf(pane) && box.y >= pane.y && bottomOf(box) <= bottomOf(pane) &&
     obstacles.every(obstacle => !meets(box, obstacle)) && boxGap(box, anchor) >= tallCard.minStandOff
@@ -153,7 +158,9 @@ export function placeTallTicketCard(picture: TicketPicture, rows: DetailRow[], c
     const near = Math.ceil(anchor.y / dy + .5)
     const sideRows = Array.from({ length: Math.max(0, lastRow - firstRow + 1) }, (_, i) => firstRow + i)
       .sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b)
-    const across = Math.floor(clamp(anchor.x, pane.x, rightOf(pane) - w) / dx) * dx
+    const across = target.folded
+      ? clamp(Math.floor(anchor.x / dx), firstColumn, lastColumn) * dx
+      : Math.floor(clamp(anchor.x, pane.x, rightOf(pane) - w) / dx) * dx
     const places: [TallTicketCard['place'], number, number[]][] = [
       ['right', Math.ceil((rightOf(anchor) + gap) / dx) * dx, sideRows],
       ['left', Math.floor((anchor.x - gap - w) / dx) * dx, sideRows],
@@ -161,11 +168,13 @@ export function placeTallTicketCard(picture: TicketPicture, rows: DetailRow[], c
       ['above', across, [Math.floor((anchor.y - gap - (count + 1) * dy) / dy + .5)]],
     ]
     for (const [place, x, tops] of places) {
+      const left = target.folded ? Math.round(x / dx) : x / dx
+      if (target.folded && (left < firstColumn || left > lastColumn)) continue
       for (const top of tops) {
         const frame = frameAt(x, top, count)
         const pointer = fits(frame) ? pointerOf(place, frame) : undefined
         if (!pointer) continue
-        const left = x / dx, pillRow = top + fitted.findIndex(row => row.key.startsWith('pills'))
+        const pillRow = top + fitted.findIndex(row => row.key.startsWith('pills'))
         const buttons = placed.buttons.map(button => ({ ...button, row: pillRow, column: button.column + left + inset, y: pillRow * dy }))
         const noteColumn = left + inset + placed.width + (placed.width ? ticketFacts.columnGap : 0)
         const noteColumns = left + columns - inset - noteColumn
@@ -793,8 +802,9 @@ export function ticketDetailsFor(picture: TicketPicture, layers: readonly Ticket
   const localView = view && { offset: view.offset - top, rows: view.rows }
   if (!answering) return { card: planTicketCard(picture, facts, controls, cell, localView, note) }
   const last = layers.at(-1)!
-  if (answering === 'fallback') {
-    // Put the fallback below every board layer to keep its signals and riders clear.
+  const shortSide = picture.width < TICKET_GRID_MIN && view && picture.height > view.rows * cell.height
+  if (answering === 'fallback' && !shortSide) {
+    // On other boards the fallback stays below every layer to keep signals and riders clear.
     const sheet = fitPackedFacts(controls, factsWidth, cell.width) // T377: a sheet keeps Details; only the word list drops it
     return { sheet: sheet && { ...sheet, top: (last.top - picture.top) / cell.height + rowsOf(last.height, cell), outsideBand: true } }
   }
@@ -813,8 +823,11 @@ export function ticketDetailsFor(picture: TicketPicture, layers: readonly Ticket
     }
   }
   const carRow = carSpots(picture.scene, cell).find(spot => spot.ticket === facts.number)?.row
-  return { sheet: placeFactsSheet(band, picture.foot / cell.height, controls, factsWidth, cell.width,
-    localView && { ...localView, carRow, otherCarRows, footRow: (last.top + last.foot) / cell.height - top }) }
+  const sheet = placeFactsSheet(band, picture.foot / cell.height, controls, factsWidth, cell.width,
+    localView && { ...localView, carRow, otherCarRows, footRow: (last.top + last.foot) / cell.height - top })
+  // T520: on an overflowing side board use the visible rows near the car. Keep the fallback's
+  // own cover above the car presses so only the rows occupied by the controls are covered.
+  return { sheet: sheet && answering === 'fallback' ? { ...sheet, outsideBand: true as const } : sheet }
 }
 
 export function nativeCardBox(plan: TicketCardPlan, dx: number) {

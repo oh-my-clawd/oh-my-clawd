@@ -16,10 +16,10 @@ import { waitKey } from '../src/decisions.ts'
 import { openWaits, orchestratorName } from '../src/tickets.ts'
 import { captionFits, captionLimits, clip, crewLimits, crewWords, ellipsis, isBurst, logWords, mod, motionTimes, moveTimes, paneRowPx, projectPaneMinHeight, raceCar, tabEntry, ticketCard, ticketFold, ticketLane, ticketList, ticketPaneRoom, ticketTab, ticketWelcome, words, yardSide } from '../src/words.ts'
 import { emptyCaption, seatFoot, type CaptionLine } from '../src/caption.ts'
-import { grown, neonTicketGrid, projectPaneHeight, sideTicketGrid, TICKET_GRID_MIN, ticketBoardLeft, ticketHeaders, ticketLaneScene, ticketLines, ticketWaitFor, ticketWelcomeCopy, type TicketScene } from '../src/layout/tickets.ts'
+import { grown, hasHelperRider, neonTicketGrid, projectPaneHeight, sideTicketGrid, TICKET_GRID_MIN, ticketBoardLeft, ticketHeaders, ticketLaneScene, ticketLines, ticketWelcomeCopy, type TicketScene } from '../src/layout/tickets.ts'
 import type { TicketPicture, TicketPictureBand } from '../src/ticket-details.ts'
 import { TICKET_STAGES } from '../types/tickets.ts'
-import { ticketLanePartId, ticketPartId } from '../src/ticket-geometry.ts'
+import { ticketLanePartId } from '../src/ticket-geometry.ts'
 import { colors } from '../src/draw/looks.ts'
 import { stepLength } from '../src/draw/motion.ts'
 import { crewFooter, crewLayout, crewNamesRead, crewOf, unmannedWords } from '../src/layout/crew.ts'
@@ -183,7 +183,7 @@ export function crewPaneFor(yard: Yard, slot: number, contexts?: ReadonlyMap<str
     lines: [
       ...branches.map(branch => [branch.branch, ...unmannedWords(branch)].join(words.separator)),
       ...(crew.chats.length || crew.unmanned.length ? [] : [crewWords.empty]),
-      crewWords.gone(crew.gone),
+      ...(crew.gone ? [crewWords.gone(crew.gone)] : []),
       ...(crew.staleBranches ? [crewWords.unmanned(crew.staleBranches)] : []),
       ...(more ? [crewWords.moreRows(more)] : []),
     ],
@@ -771,21 +771,7 @@ const TICKETS_TAB='oh-my-clawd-tickets'
 let lastTickets: { yard: Yard; key:string; drawn: TicketDrawn } | undefined
 let ticketEpoch: number | undefined
 
-/** Read the same cell and full seats the count's native button stands over. */
-export function foldedTicketsFor(yard: Yard, scene: Scene, key: string, workers: ReturnType<typeof replayForTickets>['workers']) {
-  const parent = scene.parts.find(part => part.id === key)?.parent
-  if (parent === undefined) return []
-  const stage = TICKET_STAGES[Number(key.slice(key.lastIndexOf(':') + 1))]
-  const lanes = new Set(yard.lanes.map(lane => lane.id))
-  const full = new Set(scene.parts.filter(part => part.kind === 'train').map(part => part.id))
-  return (yard.tickets?.list ?? []).filter(ticket => ticket.state !== 'dropped' && ticket.stage === stage &&
-    ticketLanePartId(ticket.lane !== undefined && lanes.has(ticket.lane) ? ticket.lane : '') === parent &&
-    !full.has('car:' + ticketPartId(ticket.id)))
-    .map(ticket => ({ ticket, waits: !!ticketWaitFor(yard, ticket), worker: ticket.state === 'open' && !!workers.get(ticket.id)?.rider }))
-    .sort((a, b) => Number(b.waits) - Number(a.waits) || Number(b.worker) - Number(a.worker) ||
-      b.ticket.stageSince - a.ticket.stageSince || Number(a.ticket.id.slice(1)) - Number(b.ticket.id.slice(1)))
-    .map(row => row.ticket)
-}
+export { foldedTicketsFor } from '../src/layout/tickets.ts'
 
 type TicketSeatChange = { before: TicketScene; buttons: TicketScene; pickedBefore?: string; at: number }
 let ticketRails: { repo: string; slot: number; room?: number; picked?: string; scene: TicketScene;
@@ -905,11 +891,11 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
   let transition = now === undefined ? undefined : ticketsAt(yard,now,lay)
   const preview = lay(transition?.yard ?? yard)
   const cars = Array.isArray(preview) ? [] : preview.lanes.flatMap(lane => lane.cars)
-  const hasRider = (id: string | undefined) => id !== undefined && replay.workers.get(id)?.rider !== undefined
+  const hasRider = (id: string | undefined) => id !== undefined && hasHelperRider(replay.workers.get(id))
   const presented = score.presented
   const cues = now === undefined || Array.isArray(preview) ? [] : drawnCues(now,c => !visitsRoof(c) || cars.some(car =>
     c.event.kind === 'live' && (car.id === c.ticket || c.ticket === undefined && car.laneName === c.event.name && car.stage === 'live') ||
-    // T460: a newcomer is a started chat, which never rides a car (only helpers do), so it does not fly onto one.
+    // T460: a newly started chat never flies onto a Tickets car.
     car.id === c.ticket && c.event.kind !== 'newcomer' && (hasRider(c.ticket) || c.move === 'hop' && hasRider(c.from))),
   (event,{before,yard,events}) => {
     if (foldPlaying || !before || !ticketTransfer(event)) return false
@@ -1045,7 +1031,7 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
           : [c.y+c.race.titleY+(c.race.titleY === raceCar.titleRaised ? ticketCard.raisedTitleEnd : ticketCard.titleEnd)-shift-railOffset]) : []
         const selectedBand = band && { ...band, strip:ends.length ? { top:band.top, end:Math.min(...ends) } : undefined }
         let hoverScene = buttonScene ?? (movingFold ? local : slice ?? scene)
-        // T400: on the list board every count is a Button that opens its list, so its "Also here" hint goes (P45).
+        // Full always uses Buttons. Small keeps the hint for counts whose list cannot fit (P45).
         if (!folded) hoverScene = { ...hoverScene, parts:hoverScene.parts.filter(part => !part.id.startsWith('more:')) }
         if (hoverScene.parts.some(part => part.id.startsWith('more:') && part.data?.siding === true)) {
           hoverScene = { ...hoverScene, parts: hoverScene.parts.map(part => {

@@ -258,8 +258,9 @@ function ticketTimeline(input: TicketInputs): readonly (TicketEvent | RecordedAn
   const recorded = new Set(input.events.flatMap(one => one.kind === 'answered' ? [answerKey(one)] : []))
   const answers = new Map<DecisionEvent, { fact: RecordedAnswer; order: number }>()
   foldWaits(input.decisionEvents, ({ asked, answered }) => {
-    if (!answered || !asked.ticket || asked.isProduction || asked.options[0] === CONFIRM_IN_CHAT) return
-    const fact: RecordedAnswer = { kind: 'answered', id: asked.ticket, decision: asked.id, choice: answered.choice, is: answered.is, by: answered.by, at: answered.at }
+    const ticket = answered?.ticket ?? asked.ticket
+    if (!answered || !ticket || asked.isProduction || asked.options[0] === CONFIRM_IN_CHAT) return
+    const fact: RecordedAnswer = { kind: 'answered', id: ticket, decision: asked.id, choice: answered.choice, is: answered.is, by: answered.by, at: answered.at }
     if (asked.asks === 'mock-up') fact.mockUpAt = asked.at
     if (answered.ticketFact === undefined) fact.ask = asked
     else {
@@ -656,19 +657,21 @@ export function ticketAction(input: unknown, ctx: ToolContext): ToolDone {
   if (ticket === undefined) {
     return refuse(ctx.tickets.archivedIds?.includes(id) ? ticketSweep.alreadyArchived(id) : ticketSaid.noSuchTicket(id, ctx.tickets.list.map(one => one.id)))
   }
+  // `take` is the hand-over itself (0.9.5): any chat may take a ticket, even from a live owner, and the log records it (`taken` by the new chat).
+  const isOrchestrator = ctx.tickets.orchestrator?.session === by.session
+  const ownerRefusal = action !== 'take' && ticket.owner !== undefined && ticket.owner.session !== by.session && !isOrchestrator && ctx.live.has(ticket.owner.session)
+    ? refuse(ticketSaid.ownedBy(id, ticket.owner.name ?? 'another chat')) : undefined
   if (action === 'archive') {
     if (ticket.state === 'open') {
       const wait = ticketWait(ticket, openWaits(ctx.decisions ?? []))
       if (wait !== undefined) return refuse(ticketSweep.waiting(id, wait))
+      if (ticket.stage !== 'live' && ownerRefusal) return ownerRefusal
     }
     const reason = text(raw.reason, ticketSweep.reasonLimit)
     if (reason === '') return refuse(ticketSweep.needsReason(id))
     return { said: ticketSweep.archived(id), events: [{ kind: 'archived', id, at: now, by, reason }] }
   }
-  // The owner check: a chat that is still on the ticket keeps it from move, park, drop and link; the orchestrator, and any chat once the owner is gone, may act.
-  // `take` is the hand-over itself (0.9.5): any chat may take a ticket, even from a live owner, and the log records it (`taken` by the new chat).
-  const isOrchestrator = ctx.tickets.orchestrator?.session === by.session
-  if (action !== 'take' && ticket.owner !== undefined && ticket.owner.session !== by.session && !isOrchestrator && ctx.live.has(ticket.owner.session)) return refuse(ticketSaid.ownedBy(id, ticket.owner.name ?? 'another chat'))
+  if (ownerRefusal) return ownerRefusal
   const take: TicketEvent[] = ticket.owner?.session === by.session ? [] : [{ kind: 'taken', id, at: now, by, ...(ticket.owner === undefined ? {} : { from: { session: ticket.owner.session, name: ticket.owner.name } }) }]
   const reason = text(raw.reason, 120)
   if (action === 'take') return { said: ticketSaid.taken(id), events: take.length === 0 ? [{ kind: 'taken', id, at: now, by }] : take }
@@ -1033,11 +1036,26 @@ export function goKey(events: readonly TicketEvent[], id: string, session: strin
 }
 
 /** Presses nobody could be told of, newest per decision, with no later delivery: they wait, and are tried again. */
-export function heldPresses(events: readonly TicketEvent[]): (TicketEvent & { kind: 'sent' })[] {
-  const last = new Map<string, TicketEvent & { kind: 'sent' }>()
+export function heldPresses(events: readonly TicketEvent[], now = -Infinity): Sent[] {
+  const last = new Map<string, Sent>()
+  const claims = new Map<string, Extract<TicketEvent, { kind: 'delivery-claimed' }>>()
   for (const one of events) {
+    // Any later ticket activity supersedes an orphan. Older releases deliberately
+    // omitted unclear receipts, so only recover claims from the last day.
+    claims.delete(one.id)
     if (one.kind === 'sent') last.set(`${one.id}|${one.decision}`, one)
-    else if (one.kind === 'delivery-claimed') last.delete(`${one.id}|${one.decision}`)
+    else if (one.kind === 'delivery-claimed') {
+      last.delete(`${one.id}|${one.decision}`)
+      const age = now - one.at
+      if (one.decision === '' && age >= thresholds.deliveryClaimMs && age < thresholds.dayMs) claims.set(one.id, one)
+    }
+  }
+  for (const [id, claim] of claims) {
+    const prior = events.findLast((row): row is TicketAnswer | Sent =>
+      row.id === id && (row.kind === 'answered' || row.kind === 'sent') && row.decision === '')
+    if (prior === undefined || prior.by.session !== claim.by.session) continue
+    // A retry keeps its receipt's routing restrictions. A first try needs a fresh route.
+    last.set(`${id}|`, prior.kind === 'sent' ? prior : sentEvent(id, '', prior.choice, { via: 'none', isDelivered: false }, claim.by, claim.at))
   }
   return [...last.values()].filter(one => !one.isDelivered)
 }

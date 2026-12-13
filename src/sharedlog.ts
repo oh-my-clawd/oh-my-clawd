@@ -366,5 +366,5 @@ export function digestOf(entries: readonly LogEntry[], session: string, since: n
   const fresh = entries.filter(one => isDigestEntry(one, session, since))
   if (fresh.length === 0) return undefined
   const shown = fresh.slice(-DIGEST_MAX)
-  return logWords.digest(shown.map(one => logWords.digestRow(one.by, clip(one.line, DIGEST_LINE))), fresh.length - shown.length)
+  return logWords.digest(shown.map(one => logWords.digestRow(one.by, clip(logSentence(one), DIGEST_LINE))), fresh.length - shown.length)
 }

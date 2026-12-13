@@ -1,5 +1,6 @@
 import type { TicketWorkers } from '../types/tickets.ts'
 import type { Actor, Yard } from '../types/yard.ts'
+import { seatSteeringChat } from './ticket-replay.ts'
 import { helperHop, moveTimes } from './words.ts'
 
 type Seat = { actor: Actor; rider: string; ticket: string }
@@ -31,7 +32,7 @@ export function createHelperHops() {
   const managed = new Set<string>()
   const edges = new Map<string, { at: number; edge: Edge }>()
 
-  function observe(yard: Yard, workers: ReadonlyMap<string, TicketWorkers>, at: number, motion: boolean) {
+  function observe(yard: Yard, workers: Map<string, TicketWorkers>, at: number, motion: boolean) {
     const roster = rosterSeats(yard)
     const priorRiders = new Map([...roofs?.values() ?? []].map(seat => [seat.rider, seat.actor]))
     const next = new Map<string, Seat>()
@@ -74,6 +75,23 @@ export function createHelperHops() {
       }
     }
     roofs = next
+
+    // A queued return still stands on its roof after replay lets go. Finalize only
+    // the steering overlay in the shared frame, before the pane and card read it.
+    const steering = yard.tickets?.orchestrator?.session
+    if (motion && crossings.length && steering) {
+      const { held, active, phase } = frame(at)
+      const busy = new Set(held.map(seat => seat.ticket))
+      // Match the Tickets half of helperFlight. The gap already frees the departing seat.
+      if (active && (active.to === 'crew' ? phase === 'out' : phase === 'in' || phase === 'landed')) busy.add(active.ticket)
+      for (const id of busy) {
+        const seat = workers.get(id)
+        if (seat?.replay || seat?.rider?.actor.session !== steering || seat.rider.actor.kind === 'agent') continue
+        workers.delete(id)
+        seatSteeringChat(yard, workers, busy)
+        break
+      }
+    }
   }
 
   function frame(now: number) {

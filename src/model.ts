@@ -4,7 +4,7 @@
 
 import type { Actor, Branch, Clash, Lane, Work, Yard, YardEvent, YardSetup } from '../types/yard.ts'
 import { FAR_BEHIND, firstStartWords, readWords, stampEverySeconds, thresholds, ticketName } from './words.ts'
-import type { SetupOwner } from './setup.ts'
+import { setupLanes, type SetupOwner } from './setup.ts'
 import { treeContaining, type BranchRead, type GitRead, type ReadFailed } from './git/read.ts'
 import type { TaggedTips, TicketHistory } from './git/ticket-history.ts'
 import { hashOf } from './git/parse.ts'
@@ -20,7 +20,7 @@ import { currentBeats, orchestratorOf, rosterActor, rosterKey, rosterOf, type Ap
 import { activityOf, pick } from './activity.ts'
 import { eventCount, type LogEntry } from './sharedlog.ts'
 import { branchRows, observedAt, queueLaneFor, yardLandings } from './yard-branches.ts'
-import { assignHelperTickets, ticketWorkers, type HelperTickets } from './ticket-workers.ts'
+import { assignHelperTickets, openHelperTickets, ticketWorkers, type HelperTickets } from './ticket-workers.ts'
 import type { CodexRun } from './codex-runs.ts'
 
 /** T80: a linked branch with files being written but no commit yet is being built, not still an idea. */
@@ -29,7 +29,7 @@ export function dirtyIsOpen(read: GitRead): (branch: string, linkedSha?: string,
   return (branch, linkedSha, wasAhead) => {
     const seen = fact(branch, linkedSha, wasAhead)
     const dirty = read.worktrees.some(tree => tree.branch === branch && (tree.files?.length ?? 0) > 0)
-    return seen.state === 'fresh' && dirty ? { ...seen, state: 'open' } : seen
+    return seen.state === 'fresh' && dirty ? { state: 'open' } : seen
   }
 }
 
@@ -95,12 +95,16 @@ const START_ASK_MS = 10 * 60_000
  */
 export function launchedByTicket(log: readonly LogEntry[], decisions: readonly DecisionEvent[], ticketEvents: readonly TicketEvent[]): Map<string, string[]> {
   const out = new Map<string, string[]>()
+  const used = new Set<string>()
   for (const row of log) {
     const session = row.launchedSession
     if (session === undefined) continue
-    // shortcut: an ask is matched to its card by chat, title and time, not by id; a chat filing two start asks at once can swap them.
-    const [ask] = decisions.flatMap(e => e.kind === 'asked' && e.asks === 'start' && e.ticket !== undefined && e.by.session === row.session && Math.abs(e.at - row.at) <= START_ASK_MS ? [e] : [])
-      .sort((a, b) => Number(a.title !== row.line) - Number(b.title !== row.line) || Math.abs(a.at - row.at) - Math.abs(b.at - row.at))
+    // shortcut: cards naming no ticket after two asks can still swap. Pass the card's tool-use id to the ask to pair them exactly.
+    const [ask] = decisions.flatMap(e => e.kind === 'asked' && e.asks === 'start' && e.ticket !== undefined && !used.has(e.id)
+      && e.by.session === row.session && Math.abs(e.at - row.at) <= START_ASK_MS ? [e] : [])
+      .sort((a, b) => Number(a.ticket !== row.launchedTicket) - Number(b.ticket !== row.launchedTicket)
+        || Number(a.title !== row.line) - Number(b.title !== row.line) || Math.abs(a.at - row.at) - Math.abs(b.at - row.at))
+    if (ask !== undefined) used.add(ask.id)
     const own = ticketEvents.flatMap(e => (e.kind === 'taken' || e.kind === 'linked') && e.by.session === session ? [e.id] : [])
     const named = ask?.ticket === undefined ? own : [ask.ticket, ...own]
     for (const id of new Set(named.length || row.launchedTicket === undefined ? named : [row.launchedTicket])) {
@@ -111,16 +115,28 @@ export function launchedByTicket(log: readonly LogEntry[], decisions: readonly D
   return out
 }
 
-function withSetup(read: GitRead, setup: YardSetup | undefined): GitRead {
+// Setup is parsed again on each beat. Keep the same read for ticket history when the lanes match.
+const setupReads = new WeakMap<GitRead, Map<string, GitRead>>()
+
+export function withSetup(read: GitRead, setup: YardSetup | undefined): GitRead {
   if (read.hasTrackFile || !setup?.lanes?.length) return read
-  const specs: TrackSpec[] = setup.lanes.map((name, i) => ({ id: `setup-${i + 1}`, name, branches: [`${name}/*`], paths: [`${name}/**`], hasNoUat: true }))
+  const lanes = setupLanes(setup)
+  // The key carries the ids: a removed and re-added lane must not get the old read.
+  const key = JSON.stringify(lanes)
+  let variants = setupReads.get(read)
+  if (!variants) setupReads.set(read, (variants = new Map()))
+  const cached = variants.get(key)
+  if (cached) return cached
+  const specs: TrackSpec[] = lanes.map(lane => ({ ...lane, branches: [`${lane.name}/*`], paths: [`${lane.name}/**`] }))
   const branches = read.branches.map(branch => {
     const byName = laneByName(specs, branch.name)
     if (byName !== -1) return { ...branch, lane: byName, laneBy: 'name' as const }
     const byPath = pickLane(branch.files ?? [], specs.map(one => one.paths))
     return { ...branch, lane: byPath?.kind === 'lane' ? byPath.index : undefined, laneBy: byPath?.kind === 'lane' ? 'files' as const : undefined }
   })
-  return { ...read, specs, branches, lanes: specs.map(() => ({})) }
+  const configured = { ...read, specs, branches, lanes: specs.map(() => ({})) }
+  variants.set(key, configured)
+  return configured
 }
 
 type YardWithReadNotice = Yard & { readNoticeBody?: readonly string[] }
@@ -301,7 +317,7 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
   const owner = options.setupOwner
   const fallback = owner === undefined ? undefined : { session: owner.session, name: owner.name ?? people.find(one => one.session === owner.session)?.name, since: owner.at }
   const root = appointment.root ?? (appointment.unresolved || options.setup?.steer === false ? undefined : fallback)
-  const { decisions: raised, answers } = current === undefined
+  const { decisions: raised, answers, pendingReleases } = current === undefined
     ? { decisions: [], answers: [] }
     : decisionsOf({
         now, session: current.session, observer: current.observer, events: current.events ?? [], crew: current.crew, beats: chatBeats, work, lanes, actors: people, clashes, trunk: read.trunk, orchestrator: root,
@@ -345,13 +361,12 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
     Object.assign(actor, { name, shortName, look, move, moveSince, unnamed, ...(ticket === undefined ? {} : { ticket }) })
   }
   const attribution = tickets?.isOn && current !== undefined ? assignHelperTickets(actors, current.sharedLog ?? [], current.session ?? '',
-    new Set(tickets.list.filter(ticket => ticket.state === 'open' && ticket.stage !== 'live').map(ticket => ticket.id)), current.helperTickets) : undefined
+    openHelperTickets(tickets.list), current.helperTickets) : undefined
   if (attribution !== undefined && current !== undefined && roster !== undefined) {
     const assigned = new Map(actors.filter(actor => actor.kind === 'agent').map(actor =>
       [rosterKey(actor, current.session, current.observer), actor.ticket]))
     for (const actor of roster.actors) {
-      const ticket = assigned.get(actor.id)
-      if (ticket !== undefined) actor.ticket = ticket
+      if (assigned.has(actor.id)) actor.ticket = assigned.get(actor.id)
     }
   }
   for (const helper of roster?.actors.filter(one => one.id.startsWith('codex:')) ?? []) {
@@ -397,6 +412,7 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
     work: trains,
     actors,
     decisions,
+    ...(pendingReleases === undefined ? {} : { pendingReleases }),
     answers,
     clashes,
     branchClashes,

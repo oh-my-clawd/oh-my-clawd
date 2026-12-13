@@ -235,7 +235,7 @@ export function ticketOverflowSpots(scene: Scene, cell: Cell = CELL): CarSpot[] 
   })
 }
 
-/** On Full, even a count with no waiting ticket gets a button. */
+/** Both Full and Small have list targets for plain counts as well as waiting counts. */
 export function ticketListSpots(scene: Scene, cell: Cell = CELL): TicketSpot[] {
   const legacy = new Map(ticketOverflowSpots(scene, cell).map(spot => [spot.key, spot]))
   const smallCars = scene.parts.filter(part => part.id.startsWith('fold-car:'))

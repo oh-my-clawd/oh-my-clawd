@@ -586,6 +586,9 @@ export function foldWaits(events: readonly DecisionEvent[], onVersion?: (fold: F
     const was = logged.get(one.id)
     if (one.kind === 'asked') {
       if (was !== undefined && waitVersion(one) < waitVersion(was.asked)) continue
+      // Two chats can file the same version before either sees the other's ask.
+      if (was !== undefined && one.version !== undefined && waitVersion(one) === waitVersion(was.asked) &&
+        one.source === 'filed' && was.asked.source === 'filed' && one.by.session !== was.asked.by.session) continue
       const fresh = was === undefined || waitVersion(one) > waitVersion(was.asked) || (one.version === undefined && (was.closed !== undefined || (was.answered !== undefined && was.answered.at < one.at && one.source === 'filed')))
       if (fresh && was !== undefined) onVersion?.(was)
       logged.set(one.id, fresh ? { asked: one, firstAt: one.at } : { ...was!, asked: { ...one, at: was!.firstAt } })
@@ -770,7 +773,7 @@ export function ownAsks(crew: Crew, session?: string, observer?: string): (Heart
 }
 
 /** The decisions, newest answers too, and the log of answers, from everything that was read. */
-export function decisionsOf(input: Inputs): { decisions: Decision[]; answers: Answer[] } {
+export function decisionsOf(input: Inputs): Pick<Yard, 'decisions' | 'answers' | 'pendingReleases'> {
   const { now, session, work, lanes, actors, clashes, isTagged } = input
   const actorById = new Map(actors.map(actor => [actor.id, actor]))
   const workOfBranch = new Map<string, Work>()
@@ -794,6 +797,7 @@ export function decisionsOf(input: Inputs): { decisions: Decision[]; answers: An
 
   const decisions: Decision[] = []
   const answers: Answer[] = []
+  const pendingReleases: string[] = []
   const seen = new Set<string>()
 
   /** Settled when its answer has taken effect: the asker went back to work after it, or long ago. */
@@ -828,7 +832,7 @@ export function decisionsOf(input: Inputs): { decisions: Decision[]; answers: An
       if (fold.answered !== undefined) answers.push(answerOf(id, ask, fold.answered))
       continue
     }
-    if (fold.closed !== undefined) {
+    if (fold.closed !== undefined && releaseYesAt(fold) === undefined) {
       // A git question that became ineligible may arise again, with a fresh version.
       if (!(ask.source === 'git' && fold.closed.reason === noDrift.notOpen) && (ask.auto !== undefined || ask.version !== undefined)) seen.add(id)
       if (fold.answered !== undefined && ask.version !== undefined) answers.push(answerOf(id, ask, fold.answered))
@@ -866,6 +870,13 @@ export function decisionsOf(input: Inputs): { decisions: Decision[]; answers: An
     const isReleased = !isGit && !isStillAhead && ask.asks === 'release' && (byTag
       ? lane?.live?.version !== undefined && lane.live.version !== waits.live && waits.shas.every(sha => isTagged(sha, lane.id))
       : ask.lane !== undefined && lane?.uat?.aheadOfLive === 0)
+    // The card closed the question, but Git still decides when its release lands.
+    if (fold.closed !== undefined) {
+      if (!isReleased && !isSettledByGit) pendingReleases.push(waitKey(ask))
+      if (fold.answered !== undefined && ask.version !== undefined) answers.push(answerOf(id, ask, fold.answered))
+      seen.add(id)
+      continue
+    }
     const on: Decision['on'] = isGit
       ? now$!.on
       : train !== undefined
@@ -878,7 +889,7 @@ export function decisionsOf(input: Inputs): { decisions: Decision[]; answers: An
             })()
     const evidenceNow = evidenceOf(on.work === undefined ? undefined : work.find(one => one.id === on.work), clashes)
     const answered = fold.answered
-    const production = ask.isProduction === true || ask.options[0] === CONFIRM_IN_CHAT
+    const production = isProductionWait(fold)
     const delivery = fold.press?.message === undefined ? undefined : fold.delivered ? 'delivered' : 'queued'
     const settledAt = isSettledByGit || isReleased ? now : !production && delivery !== 'queued' && answered !== undefined && ((fold.delivered === true && !isGit && ask.asks !== 'merge' && ask.asks !== 'release') || answeredSettled(askedBy, answered.at)) ? answered.at : undefined
     if (answered !== undefined) answers.push(answerOf(id, ask, answered))
@@ -992,7 +1003,7 @@ export function decisionsOf(input: Inputs): { decisions: Decision[]; answers: An
   }
 
   answers.sort((a, b) => b.at - a.at)
-  return { decisions, answers }
+  return { decisions, answers, ...(pendingReleases.length ? { pendingReleases } : {}) }
 }
 
 function answerOf(id: string, ask: DecisionEvent & { kind: 'asked' }, answered: DecisionEvent & { kind: 'answered' }): Answer {
@@ -1161,6 +1172,15 @@ export function productionCardClose(events: readonly DecisionEvent[], by: By, no
   return undefined
 }
 
+/** Match productionCardClose's version and receiving chat. The card can finish before the delivery receipt. */
+export function releaseYesAt(fold: Folded): number | undefined {
+  const { asked, closed, press, claimedAt, deliveredAt } = fold
+  if (asked.asks !== 'release' || !isProductionWait(fold) || closed?.reason !== noDrift.liveCardAnswered('Yes') ||
+    closed.version !== waitVersion(asked) || closed.fromPress || !press?.to || press.to !== closed.by.session ||
+    press.at > closed.at) return undefined
+  if ((claimedAt !== undefined && claimedAt <= closed.at) || (deliveredAt !== undefined && deliveredAt <= closed.at)) return closed.at
+}
+
 export function waitingDeliveries(events: readonly DecisionEvent[], session: string, current?: readonly Decision[], now?: number): PressEvent[] {
   const folds = deliveryFolds(events, session, now)
   const blocked = blockedProduction(folds, current)
@@ -1189,7 +1209,7 @@ export function retireGoneDeliveries(events: readonly DecisionEvent[], by: By, n
     : [{ kind: 'closed', id: one.asked.id, version: waitVersion(one.asked), at: Math.max(now, one.press.at), by, reason: noDrift.notOpen }])
 }
 
-const isProductionWait = (one: Folded) => one.asked.isProduction === true || one.asked.options[0] === CONFIRM_IN_CHAT
+export const isProductionWait = (one: Folded) => one.asked.isProduction === true || one.asked.options[0] === CONFIRM_IN_CHAT
 const deliveryFailed = (one: Folded | undefined): boolean => one?.undelivered === true && one.delivered !== true
 const deliveryFolds = (events: readonly DecisionEvent[], session: string, now?: number): PendingDelivery[] =>
   [...foldWaits(events, undefined, now).values()].filter((one): one is PendingDelivery => one.press?.to === session && one.press.message !== undefined && one.answered !== undefined)

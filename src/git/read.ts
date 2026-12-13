@@ -10,7 +10,7 @@
 import type { Clash } from '../../types/yard.ts'
 import { TRACK_FILES, defaultSpecs, generatedOfAttributes, isGenerated, laneByName, parseTrackFile, pickLane, type TrackSpec } from '../tracks.ts'
 import { REF_FORMAT, foldPath, hashOf, isAgentBranch, linesOf, originUrl, parseAheadBehind, parseDirty, parseLeftRight, parseMergeTree, parseRefs, parseStatus, parseWorktrees, repoName, setsMergeDriver, type RefRow, type Status } from './parse.ts'
-import { readWords, worktreesNotRead } from '../words.ts'
+import { isReleaseTag, readWords, worktreesNotRead } from '../words.ts'
 import { asks, gitFailure, inParallel, said, tryGit, type GitRun, type Io } from './run.ts'
 import type { TicketHistoryCache } from './ticket-history.ts'
 
@@ -23,7 +23,7 @@ const MOST_STATUS = 8
 const MOST_WORKTREES = 40
 /** How long a worktree's uncommitted files are trusted. */
 const STALE_MS = 20_000
-/** Worktrees whose files are part of the fingerprint: those on an open ticket's branch, and Codex's. */
+/** Watched worktrees to poll per fingerprint, stalest first. */
 const MOST_WATCHED = 6
 const WATCH_MS = 10_000
 /** A Codex run's worktree, as the codex plugin names it. Codex cannot commit from its sandbox, so its files are its only trace. */
@@ -355,10 +355,12 @@ export async function fingerprintOf(io: Io, cwd: string): Promise<Fingerprint> {
   return { key: hashOf(`${refsText}\n${status.stdout}`), refs: refsText, status: status.stdout }
 }
 
-/** The trunk: the remote's own default, else main or master, remote before local. */
+/**
+ * Try remote HEADs (origin first), then origin/main, origin/master, then local
+ * main, master, trunk and develop, in that order. Fall back to the first local branch by name.
+ */
 export function trunkOf(refs: readonly RefRow[]): { name: string; ref: string; sha: string } | undefined {
   const by = new Map(refs.map(row => [row.ref, row]))
-  // Any remote's own default, origin first; then the usual names, remote before local.
   const heads = refs.filter(row => /^refs\/remotes\/[^/]+\/HEAD$/.test(row.ref) && row.symref !== undefined)
     .sort((a, b) => Number(b.ref === 'refs/remotes/origin/HEAD') - Number(a.ref === 'refs/remotes/origin/HEAD')).map(row => row.symref!)
   const order = [...heads, 'refs/remotes/origin/main', 'refs/remotes/origin/master', ...['main', 'master', 'trunk', 'develop'].map(name => `refs/heads/${name}`)]
@@ -381,6 +383,8 @@ export function versionOrder(a: string, b: string): number {
     const x = pa[i] ?? ''
     const y = pb[i] ?? ''
     if (x === y) continue
+    // A hyphen after a version number sorts before the bare release.
+    if (i > 0 && x.startsWith('-') !== y.startsWith('-')) return x.startsWith('-') ? -1 : 1
     const nx = Number(x)
     const ny = Number(y)
     if (i % 2 === 1 && Number.isFinite(nx) && Number.isFinite(ny)) return nx - ny
@@ -399,11 +403,12 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
 } = {}): Promise<GitRead | ReadFailed> {
   const { io, count, errors, deletedTipGit } = counted(host, cwd)
   const before = cache.last
-  // T80: a worktree on an open ticket's branch, or Codex's, is watched, so its first edits show within a beat;
-  // each is asked at most once per WATCH_MS (a status there costs 0.4-0.9 s), and its kept files feed the fingerprint.
+  // T80, T512: all watched trees feed the fingerprint, even when it isn't their turn for a status call.
   const isWatched = (tree: { path: string; branch?: string }) => isCodexTree(tree.path) || tree.branch !== undefined && options.first?.includes(tree.branch) === true
-  const watchedAll = before?.read.ok ? before.read.worktrees.filter(tree => !tree.isHere && isWatched(tree)).slice(0, MOST_WATCHED) : []
-  const watched = watchedAll.filter(tree => now - (cache.dirt.get(tree.path)?.at ?? -Infinity) >= WATCH_MS)
+  const watchedAll = before?.read.ok ? before.read.worktrees.filter(tree => !tree.isHere && isWatched(tree)) : []
+  const lastAsked = (tree: TreeRead) => cache.dirt.get(tree.path)?.at ?? -Infinity
+  const watched = watchedAll.filter(tree => now - lastAsked(tree) >= WATCH_MS)
+    .sort((a, b) => lastAsked(a) - lastAsked(b)).slice(0, MOST_WATCHED)
   const readStatus = async (tree: { path: string; branch?: string; sha?: string }) => {
     const ran = await tryGit(io, ['status', '--porcelain', '-z', '--untracked-files=all'], tree.path)
     if (ran.exitCode !== 0) {
@@ -444,7 +449,6 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     cache.place = { cwd, root, common }
   }
   const { root, common } = cache.place
-  options.onRepo?.(common)
 
   // T111: a new repository with no commit yet reads as an empty yard on the branch it will start, so set-up and tickets work before the first commit.
   const noCommit = refs.length === 0 && /(?:^|\0)# branch\.oid \(initial\)\r?(?:\0|$)/m.test(print.status)
@@ -454,6 +458,8 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     return { ok: false, noBranch: true, ...(noCommit ? { empty: true as const } : {}),
       why: readWords.noBranch, fingerprint: print.key, processes: count() }
   }
+  // The early ticket switch read can claim a store. Skip it for a checkout with no branch.
+  options.onRepo?.(common)
 
   // The track file, the remote's name, when it was fetched, and every worktree: none of them waits on another.
   const trunkRead = (async (): Promise<{ raw: string; file: string } | undefined> => {
@@ -649,10 +655,11 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
   const lanes: LaneRead[] = []
   await inParallel(specs, WIDTH, async spec => {
     const lane: LaneRead = {}
-    if (spec.tagPrefix !== undefined) {
-      const tags = refs.filter(row => row.kind === 'tag' && row.name.startsWith(spec.tagPrefix as string)).sort((a, b) => versionOrder(b.name, a.name))
+    const prefix = spec.tagPrefix
+    if (prefix !== undefined) {
+      const tags = refs.filter(row => row.kind === 'tag' && isReleaseTag(row.name, prefix)).sort((a, b) => versionOrder(b.name, a.name))
       const newest = tags[0]
-      if (newest !== undefined) lane.live = { tag: newest.name, version: newest.name.slice((spec.tagPrefix as string).length) || newest.name, sha: newest.sha, at: newest.at }
+      if (newest !== undefined) lane.live = { tag: newest.name, version: newest.name.slice(prefix.length) || newest.name, sha: newest.sha, at: newest.at }
     }
     if (spec.uatBranch !== undefined) {
       const row = refs.find(one => one.ref === `refs/heads/${spec.uatBranch}`) ?? refs.find(one => one.kind === 'remote' && one.name.replace(/^[^/]+\//, '') === spec.uatBranch)

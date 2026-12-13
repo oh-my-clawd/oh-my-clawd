@@ -42,6 +42,12 @@ function indexStarts(log: readonly LogEntry[]) {
 type HelperAssignment = { ticket: string; at?: number; launch?: string; fromParent?: true }
 export type HelperTickets = ReadonlyMap<string, HelperAssignment>
 
+export const openHelperTickets = (list: readonly Ticket[]) =>
+  new Set(list.filter(ticket => ticket.state === 'open' && ticket.stage !== 'live').map(ticket => ticket.id))
+
+export const helperLaunchTicket = (open: ReadonlySet<string>, refs: readonly string[], fallback?: string) =>
+  refs.find(id => open.has(id)) ?? (fallback !== undefined && open.has(fallback) ? fallback : undefined)
+
 export function assignHelperTickets(actors: readonly Actor[], log: readonly LogEntry[], session: string,
   open: ReadonlySet<string>, prior: HelperTickets = new Map()) {
   const { ids, pending } = indexStarts(log)
@@ -51,7 +57,8 @@ export function assignHelperTickets(actors: readonly Actor[], log: readonly LogE
     const remote = /^agent:([^:]+):(.+)$/.exec(actor.id)
     const home = remote?.[1] ?? session
     const key = keyOf(home, remote?.[2] ?? actor.id)
-    return { actor, home, key, exact: ids.get(key) }
+    const published = remote && actor.ticket !== undefined && open.has(actor.ticket) ? actor.ticket : undefined
+    return { actor, home, key, exact: ids.get(key), published }
   })
   // Current pending rows wait for the spawn receipt. A legacy label can
   // corroborate a start only within the helper's own launch window and one-to-one.
@@ -74,7 +81,7 @@ export function assignHelperTickets(actors: readonly Actor[], log: readonly LogE
 
   const remembered = new Map<string, HelperAssignment>()
   const arrivals = new Map<Actor, number>()
-  for (const { actor, home, key, exact } of helpers) {
+  for (const { actor, home, key, exact, published } of helpers) {
     const pendingStart = candidates.get(key)
     const launch = exact ?? (pendingStart !== undefined && claims.get(pendingStart.id) === 1 ? pendingStart : undefined)
     const previous = prior.get(key)
@@ -86,12 +93,15 @@ export function assignHelperTickets(actors: readonly Actor[], log: readonly LogE
     const legacyIds = helperTicketIds(clipped ? description.replace(/[\p{L}\p{M}\p{N}_]+$/u, '') : description)
     const own = actor.briefTickets ?? [...legacyIds, ...(actor.briefTicket === undefined ? [] : [actor.briefTicket])]
     const refs = [...own, ...(launch?.briefTickets ?? (launch?.briefTicket === undefined ? [] : [launch.briefTicket]))]
-    const launchTicket = refs.find(id => open.has(id)) ?? (launch?.ticket !== undefined && open.has(launch.ticket) ? launch.ticket : undefined)
-    const resolved = was?.fromParent ? launchTicket : was?.ticket ?? launchTicket
+    const launchTicket = helperLaunchTicket(open, refs, launch?.ticket)
+    const resolved = published ?? (was?.fromParent ? launchTicket : was?.ticket ?? launchTicket)
     const parent = was?.fromParent ? was.ticket :
       chatTickets.get(actor.parent ?? '') ?? chatTickets.get(home === session ? 'this-chat' : `chat:${home}`)
     const ticket = resolved ?? (parent !== undefined && open.has(parent) ? parent : undefined)
-    if (ticket === undefined) continue
+    if (ticket === undefined) {
+      delete actor.ticket
+      continue
+    }
     const at = launch?.at ?? was?.at ?? actor.startedAt
     actor.ticket = ticket
     if (at !== undefined) arrivals.set(actor, at)

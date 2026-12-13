@@ -704,6 +704,6 @@ export function yardMapWriter(map: YardMap, paint: typeof draw, clock?: MapClock
     if (source.length > characters) source = render('lean', false, false)
     return source.length <= characters ? [{source, lane:undefined}] : []
   }
-  const copies = top && links.map(({clash, a, b}) => ({clash, x: (a.feetX + b.feetX) / 2, y: (a.y + b.y) / 2}))
+  const copies = links.map(({clash, a, b}) => ({clash, x: (a.feetX + b.feetX) / 2, y: (a.y + b.y) / 2}))
   return { render, pictures, pills: top && {questions: top.questions, snap: top.snap, log}, copies }
 }

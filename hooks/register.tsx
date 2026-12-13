@@ -14,15 +14,15 @@ import { gaugeReading } from '../src/draw/band-gauge.ts'
 import { bandCueFor, bandFrameRows, bandGaugeRows, bandMode, bandPictures, bandRecallRow, bandRowCapacity, bandRowFit, bandStatusRow, bandText, bandWaitingFit, buttonPx, compactBandCaption, fitBandGauge, fittedBand, fitWords, gatherBand, keepBandSources, poseForBand, textPx, type BandPoses } from '../src/bandfit.ts'
 import { bandVisibility } from './band-visibility.ts'
 import { backgroundHeard, callEnded, callStarted, classify, loopEnded, turnEnded, turnStarted } from '../src/events.ts'
-import { ASK_SCHEMA, CLOSE_SCHEMA } from '../src/decisions.ts'
-import { blankOf, carSpotBox, CELL, clashSpots, menuOf, NBSP, nextWaiting, outcomeRows, pillButtonBox, rowsOf, spacesFor, spotsOf, ticketListSpots, ticketOf, ticketPlace, ticketRows, UNSEEN, viewOf } from '../src/answering.ts'
+import { ASK_SCHEMA, CLOSE_SCHEMA, readWaitKey } from '../src/decisions.ts'
+import { blankOf, carSpotBox, CELL, clashSpots, menuOf, NBSP, nextWaiting, outcomeRows, pillButtonBox, rowsOf, spacesFor, spotsOf, ticketListSpots, type TicketSpot, ticketOf, ticketPlace, ticketRows, UNSEEN, viewOf } from '../src/answering.ts'
 import { bandNote, beat, changesRepo, checkStore, clearContextReading, closeAsk, compactState, compactTurn, contextForBand, crewDid, dropScratch, feedbackSaid, fileAsk, finishCall, gitWriteEnded, gitWriteStarted, holdPress, landingsForYard, liveYard, loggedTests, minute, partyOn, partyStart, partyStop, partyTick, noteSeen, noteShown, pendingPress, personWaits, pressCompact, readCrew, readUsage, refresh, repoForYard, snap, snapInboxNote, ticketBriefingNote, ticketCall, ticketCommand, ticketPromptNote, noteGitWrite, nudgeNotes, turnWatchStart, waitNudge, watchCall, switchOnFirst, ticketsSwitched, titled, undoPress } from './live.ts'
 import { BAND_ROWS, commandOf, HOLD_MS, isClosedAsk, type BandRow } from '../src/tickets.ts'
 import { isQuietPress } from '../src/quiet.ts'
 import { crewPaneFor, enterPane, foldedTicketsFor, hearCalls, hearMotion, logPaneFor, mayShareProjectSeats, motionClock, nextMotionWake, paneFor, paneTime, replayForTickets, slotWidth, ticketsPaneFor, watchMotion } from './picture.ts'
 import { endPaneWakes, startPaneWakes, wake, wakePainter } from './pane-wake.ts'
 import { clearReplay, createReplayState, renderReplay, replayCommand } from './replay.ts'
-import { carFacts, ticketCarState, ticketLaneCount, ticketLaneIndex, ticketWaitFor, TICKET_GRID_MIN } from '../src/layout/tickets.ts'
+import { autoFoldTickets, carFacts, ticketCarState, ticketLaneCount, ticketLaneIndex, ticketWaitFor, TICKET_GRID_MIN } from '../src/layout/tickets.ts'
 import { emptyCaption, readCaption, captionLine, type CaptionLine, type CaptionState } from '../src/caption.ts'
 import type { Yard } from '../types/yard.ts'
 import type { Ticket } from '../types/tickets.ts'
@@ -31,6 +31,8 @@ import { nativeTicketFacts, textColumns, ticketFactsLine, ticketFactsRoom, ticke
 import { endTicketDetailRow, hoverOutside, nativeCardBox, outsideTicketOverlay, packTicketSheet, paintPaneArt, paintTicketCard, placeCrewList, placeSheetOverlay, placeTallTicketCard, placeTicketList, placeTicketOverlay, softRows, tallControls, ticketControls, ticketDetailLines, ticketDetailsFor, ticketDetailsOf, ticketOverlayRows, wrapTicketDetailLine, type TicketCardPlan, type TicketPicture } from './ticket-details.ts'
 import { branchSignalTitle } from '../src/yard-branches.ts'
 import { crewStopText } from '../src/layout/crew.ts'
+import { crewBlock, wrapCrewLine } from '../src/layout/crew-list.ts'
+import { crewFigure } from '../src/draw/crew.ts'
 import type { EngineInterface } from 'claude-code'
 import { pictureNow, recurringTimer } from './clock.ts'
 import { bandIdleWarning, beginIdleTurn, clearIdleTurn } from './live.ts'
@@ -41,8 +43,8 @@ import { paneReading, type PaneReading, type PaneReadingState } from '../src/pan
 import type { FactsControl, PackedFacts } from '../src/facts-row.ts'
 import { askToolV2, captionLimits, captionWords, crewWords, ellipsis, logWords, minuteMs, moveTimes, noDrift, logScrollGutterPx, overlayPaddingPx, ticketCard, ticketFacts, ticketLane, ticketRoomRows, pictureFrame, rulesText, setupBandMinColumns, setupChoiceGapColumns, setupInputFieldRows, setupNativeRowPx, setupWords, storeCheckMs, ticketFold } from '../src/words.ts'
 import { BEAT_MS } from '../src/heartbeat.ts'
-import type { SetupChoice } from '../src/setup.ts'
-import { guidedWords, pressNames, ticketName } from '../src/words.ts'
+import { approvalChoices, type SetupChoice } from '../src/setup.ts'
+import { crewLimits, guidedWords, pressNames, ticketName } from '../src/words.ts'
 import { guidedRowFit } from '../src/bandfit.ts'
 import { cutSetupLaneFit, fitSetupLaneLines, type SetupLaneFit } from '../src/setup-label.ts'
 
@@ -205,9 +207,13 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
       returning = frameMode = origin = undefined
       reading = lastDrawAt = undefined
     }
-    const setupPointer = pendingSetup && columns < setupBandMinColumns ? setupWords.inCrew() : undefined
+    // The usual single-line guided row omits the explanation. Keep the limits
+    // visible beside the choices, with the same hold and undo as other asks.
+    const guideApproval = isCollapsed || pendingPress() ? undefined : yard.decisions.find(one =>
+      one.setup && !one.answer && one.settledAt === undefined && readWaitKey(one.id).id === 'setup-approvals')
+    const setupPointer = (pendingSetup || guideApproval) && columns < setupBandMinColumns ? setupWords.inCrew() : undefined
     const setup = setupPointer ? undefined : pendingSetup
-    const setupKey = pendingSetup && `${pendingSetup.common}:${pendingSetup.step}`
+    const setupKey = pendingSetup ? `${pendingSetup.common}:${pendingSetup.step}` : guideApproval ? guideApproval.id : undefined
     if (fallback?.setupKey !== setupKey) fallback = undefined
     const save = (choice: SetupChoice) => {
       if (!setup || setupSaving) return
@@ -219,7 +225,8 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
       }).catch(() => undefined)
     }
     const defaultChoice = { kind: 'default' } as const
-    const heading = setup && setupWords[setup.step]
+    const approvals = !setupPointer && (setup?.step === 'approvals' || guideApproval)
+    const heading = approvals ? setupWords.approvals : setup && setupWords[setup.step]
     const inputLabel = setup?.step === 'lanes' ? crewWords.setupLanes : setup?.step === 'release' ? setupWords.command : undefined
     const gap = pixelsPerColumn
     const slotWidthPx = columns * gap
@@ -235,7 +242,8 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
     const choiceRowPx = (lines: number) => nativeRowPx + (lines - 1) * paneRowPx
     const boxRows = (px: number) => (Number.isFinite(px) ? px : nativeRowPx) / paneRowPx
     const textRows = (line: string, room = columns) => wrapTicketDetailLine(line, room, gap).length
-    const headingRows = heading ? textRows(heading) : 0
+    const headingRows = (heading ? textRows(heading) : 0)
+      + (approvals ? textRows(setupWords.approvalDetail) + textRows(setupWords.approvalLimits) : 0)
     // On desktop the Lanes field and its submit button share one native row below the label.
     const inputPx = inputLabel ? textRows(inputLabel) * paneRowPx
       + (setup?.step === 'lanes' && graphical ? nativeRowPx : setupInputFieldRows * paneRowPx) : 0
@@ -270,7 +278,12 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
     const defaultWidth = labelFit
       ? Math.max(...labelLines.map(buttonPx), ...(labelFit.betweenNames ?? []).map(buttonPx))
       : buttonPx(defaultLabel)
-    const choices = setup ? [
+    const choices = approvals ? approvalChoices.map(({ key, label, choice }) => ({
+      width: buttonPx(label), lines: 1,
+      node: <Button key={guideApproval ? `band:${guideApproval.id}:${label}` : `setup:approvals:${key}`}
+        label={label} variant={choice.kind === 'default' ? 'primary' : 'secondary'}
+        onPress={() => guideApproval ? holdPress($, guideApproval.id, label, guideApproval.askedByName ?? bandCard.recipient, common).catch(() => {}) : save(choice)} />,
+    })) : setup ? [
       { width: defaultWidth, lines: Math.max(1, labelLines.length), node: defaultButton(setup.step, labelFit) },
       ...(alternative ? [{ width: buttonPx(alternative), lines: 1,
         node: <Button key={setup.step === 'steer' ? 'setup:steer:no' : 'setup:lanes:one'} label={alternative}
@@ -351,21 +364,23 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
         </Box>
         {error && <Box position="absolute" top={boxRows(sideBySide.errorTopPx)} left={0} width={sideBySide.errorColumns}>{error}</Box>}
       </Box>
-    ) : setup && (
+    ) : (setup || guideApproval) && (
       <Box key="first-setup" flexDirection="column">
         {packed && error ? <Box flexDirection="row" columnGap={setupChoiceGapColumns}>
           <Box width={packed.headingColumns} flexShrink={0}><Text color="text" bold>{heading}</Text></Box>
           <Box width={packed.errorColumns} flexShrink={0}>{error}</Box>
         </Box> : <Text color="text" bold>{heading}</Text>}
-        {packed ? <Box flexDirection="row" alignItems="center" columnGap={setupChoiceGapColumns} minHeight={boxRows(packed.choicePx)}>
+        {approvals && <Text>{setupWords.approvalDetail}</Text>}
+        {approvals && <Text>{setupWords.approvalLimits}</Text>}
+        {packed && setup ? <Box flexDirection="row" alignItems="center" columnGap={setupChoiceGapColumns} minHeight={boxRows(packed.choicePx)}>
           {defaultButton(setup.step, packed.fit)}
           <Box flexDirection="column" width={packed.alternativeColumns} flexShrink={0}>
             {choices.slice(1).map((choice, i) => <Box key={`setup:${setup.step}:row:${i}`} flexDirection="row"
               minHeight={boxRows(nativeRowPx)}>{choice.node}</Box>)}
           </Box>
-        </Box> : choiceRows.map((row, i) => <Box key={`setup:${setup.step}:row:${i}`} flexDirection="row" alignItems="center" columnGap={setupChoiceGapColumns}
+        </Box> : choiceRows.map((row, i) => <Box key={`setup:${setup?.step ?? 'approvals'}:row:${i}`} flexDirection="row" alignItems="center" columnGap={setupChoiceGapColumns}
           minHeight={boxRows(row.px)}>{row.nodes}</Box>)}
-        {setup.step === 'lanes' ? laneInput(inputPx) : setup.step === 'release'
+        {setup?.step === 'lanes' ? laneInput(inputPx) : setup?.step === 'release'
           ? <Input key="setup:release" label={setupWords.command} submitLabel={crewWords.save} onSubmit={value => save({ kind: 'answer', value: value.trim() || null })} />
           : null}
         {packed || errorInRow ? null : error}
@@ -377,6 +392,7 @@ export function registerBand(on: Parameters<Register>[0], pixelsPerColumn: numbe
       lastBand = { tree, slot, setupKey }
       return tree
     }
+    if (guideApproval) return keep()
     const narrow = columns < bandColumns.narrow
     const setupPx = setupPointer ? textRows(setupPointer) * paneRowPx
       : sideBySide ? sideBySide.topPx + nativeRowPx
@@ -752,7 +768,7 @@ export const register: Register = (on, options) => {
     const text = await ticketPromptNote($)
     if (text === undefined) return composed
     return { ...composed, sections: [...composed.sections,
-      { id: 'oh-my-clawd:rules', text: rulesText(), scope: 'session' },
+      { id: 'oh-my-clawd:rules', text: rulesText(liveYard()?.setup?.approvals), scope: 'session' },
       { id: 'oh-my-clawd:tickets', text, scope: 'session' },
     ] }
   }).catch(($, e, next) => next(e))
@@ -944,6 +960,38 @@ function readNoticeFor({ Box, Text }: Pick<ReturnType<EngineInterface['ui']['res
   </Box>
 }
 
+function crewWordList({ Box, Text, Button, Svg }: ReturnType<EngineInterface['ui']['resolve']>,
+  drawn: Extract<ReturnType<typeof crewPaneFor>, { kind: 'words' }>, columns: number, cell: number, now: number | undefined,
+  select: (id: string) => void, expanded: boolean, toggle: () => void) {
+  const lines = (line: string) => wrapCrewLine(line, columns, cell).map(row => row.text).join('\n')
+  const block = (chat: typeof drawn.chats[number]) => {
+    const { name, label, rows, height, room, blank } = crewBlock(chat, columns, cell)
+    const figure = crewFigure(chat, cell, now)
+    // P30/P115: a Button cannot hold an Svg and ignores child colours. Give the
+    // native rows and picture one named, blank press above them (P49/P96).
+    return <Box key={`crew:block:${chat.id}`} position="relative" width={columns} height={height} flexShrink={0} overflow="hidden">
+      <Svg source={figure.source} width={figure.width} height={figure.height} alt={chat.name} />
+      <Box position="absolute" left={crewLimits.list.textColumn} top={0} width={room} flexDirection="column">
+        <Text bold color={colors.text}>{name}</Text>
+        {rows.map(({ question, detail }, index) => <Text key={String(index)} color={colors.muted}>
+          {question ? <Text color={colors.text}>{question}</Text> : null}{detail}
+        </Text>)}
+      </Box>
+      <Box position="absolute" top={0} left={0} width={columns} height={height}>
+        <Button key={`crew:stop:${chat.id}`} plain label={label} onPress={() => select(chat.id)}><Text>{blank}</Text></Button>
+      </Box>
+    </Box>
+  }
+  return <Box flexDirection="column" flexShrink={0}>
+    <Text dimColor>{lines(crewWords.header)}</Text>
+    {drawn.chats.map(block)}
+    {drawn.lines.map(line => line === drawn.more?.text
+      ? <Button key="crew:more" plain label={line} onPress={toggle}><Text>{lines(line)}</Text></Button>
+      : <Text key={line}>{lines(line)}</Text>)}
+    {expanded ? drawn.more?.chats.map(block) : null}
+  </Box>
+}
+
 export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number, moves:boolean, snaps:boolean, read:typeof liveYard=liveYard, readLog:typeof sharedLog=sharedLog,
   replayState = createReplayState('oh-my-clawd', ['oh-my-clawd', TICKETS_PANE, CREW_PANE]),
   /** T469: off, a pick always shows the one-line card and Details, as when the tall card finds no place (the tests of that card). */
@@ -987,7 +1035,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
   let listSeats: { key: string; part: Parameters<typeof foldedTicketsFor>[1]['parts'][number]; seats: number } | undefined
   let listHome: string | undefined
   const cellTickets = (yard: Yard, part: NonNullable<typeof listSeats>['part']) =>
-    foldedTicketsFor(yard, { parts: [part] } as Parameters<typeof foldedTicketsFor>[1], part.id, new Map() as Parameters<typeof foldedTicketsFor>[3])
+    foldedTicketsFor(yard, { parts: [part] }, part.id)
   // A cell that stopped folding while its board wasn't drawn (narrow, text, Log, Replay) closes its list for good.
   const seatedList = (yard: Yard) => {
     if (listSeats !== undefined && listSeats.key === pressedCar.list && cellTickets(yard, listSeats.part).length <= listSeats.seats) pressedCar.closeList()
@@ -1311,12 +1359,9 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const now = await pictureNow($), yard = pictureYardAt($, snapshot, now, read)
     e = { ...e, props: viewport() }
     const slot = slotWidth(e.props.bodyColumns, pixelsPerColumn)
-    const drawn = paint(yard, slot, crewContextsFor(yard), paneTime(moves, now), now)
+    const motionAt = paneTime(moves, now)
+    const drawn = paint(yard, slot, crewContextsFor(yard), motionAt, now)
     const paneRows = drawn.paneHeight / paneRowPx
-    const picture = drawn.kind==='svg'
-      ? <Svg source={drawn.source} alt={crewWords.header} width={drawn.width} height={drawn.height} />
-      : <Box flexDirection="column"><Text>{crewWords.header}</Text>{drawn.chats.map(chat => <Text>{crewStopText(chat)}</Text>)}{drawn.lines.map(line => <Text>{line}</Text>)}</Box>
-    lastPictures.set(CREW_PANE,{width:drawn.kind==='svg' ? drawn.width : slot,tree:picture})
     const selected = [...drawn.chats, ...drawn.more?.chats ?? []].find(one => one.id === crewSelected)
     const root = drawn.chats.find(one => one.root)
     const select = (id: string) => {
@@ -1324,8 +1369,8 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       crewNote = undefined
       redraw()
     }
-    const save = (input: unknown) => {
-      void recordSetup($, input, undefined, repoForYard(yard)).then(saved => {
+    const save = (input: unknown, step?: 'approvals') => {
+      void recordSetup($, input, step, repoForYard(yard)).then(saved => {
         crewNote = saved ? crewWords.saved : crewWords.setupFailed
         redraw()
       }).catch(() => { crewNote = crewWords.setupFailed; redraw() })
@@ -1340,6 +1385,10 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     // T492: "+N more" opens the chats it hides, waiting first, on the Tickets list card (in words, as more rows); a row selects its chat.
     if (!drawn.more) crewList = false
     const toggleList = () => { crewList = !crewList; redraw() }
+    const picture = drawn.kind === 'svg'
+      ? <Svg source={drawn.source} alt={crewWords.header} width={drawn.width} height={drawn.height} />
+      : crewWordList(ui, drawn, e.props.bodyColumns, pixelsPerColumn, motionAt, select, crewList, toggleList)
+    lastPictures.set(CREW_PANE,{width:drawn.kind==='svg' ? drawn.width : slot,tree:picture})
     const listed = crewList && drawn.kind === 'svg' && drawn.more?.box ? placeCrewList(drawn.more.box, drawn.more.chats.map(chat => ({ id: chat.id, text: crewStopText(chat) })),
       cell, { x: 0, y: 0, w: drawn.width, h: drawn.height }, [{ x: 0, y: 0, w: drawn.width, h: paneRowPx }]) : undefined
     const listBox = listed && { x: listed.bounds.left * cell.width, y: listed.bounds.top * cell.height, w: listed.bounds.width * cell.width, h: listed.bounds.height * cell.height }
@@ -1370,6 +1419,14 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
             <Input key="crew:lanes" label={crewWords.setupLanes} value={yard.setup?.lanes?.join(', ') ?? ''} submitLabel={crewWords.save} onSubmit={value => save({ lanes: value.split(',').map(one => one.trim()) })} />
             <Input key="crew:release" label={yard.setup?.role ? guidedWords.delivery.title : crewWords.setupRelease} value={yard.setup?.release ?? ''} submitLabel={crewWords.save} onSubmit={value => save({ release: value.trim() || null })} />
             <Button key="crew:no-release" label={crewWords.noRelease} onPress={() => save({ release: null })} />
+            <Text>{setupWords.approvals}</Text>
+            <Text>{setupWords.approvalDetail}</Text>
+            <Text>{setupWords.approvalLimits}</Text>
+            <Box flexDirection="row" flexWrap="wrap" columnGap={setupChoiceGapColumns}>
+              {approvalChoices.filter(one => one.value || !yard.setup?.approvals).map(({ key, label, value }) =>
+                <Button key={`crew:approvals:${key}`} label={label} variant={value === (yard.setup?.approvals ?? 'none') ? 'primary' : 'secondary'}
+                  onPress={() => save({ approvals: value }, 'approvals')} />)}
+            </Box>
           </Box>
         )}
         {crewNote === undefined ? null : <Text>{crewNote}</Text>}
@@ -1379,14 +1436,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
             {selected.root || selected.session === undefined ? null : <Button key="crew:promote" label={noDrift.promote} onPress={promote} />}
           </Box>
         )}
-        {drawn.kind === 'words' ? (
-          <Box flexDirection="column">
-            <Text dimColor>{crewWords.header}</Text>
-            {drawn.chats.map(chat => <Button key={`crew:stop:${chat.id}`} plain label={crewStopText(chat)} onPress={() => select(chat.id)} />)}
-            {drawn.lines.map(line => line === drawn.more?.text ? <Button key="crew:more" plain label={line} onPress={toggleList} /> : <Text key={line}>{line}</Text>)}
-            {crewList ? drawn.more?.chats.map(chat => <Button key={`crew:stop:${chat.id}`} plain label={crewStopText(chat)} onPress={() => select(chat.id)} />) : null}
-          </Box>
-        ) : (
+        {drawn.kind === 'words' ? picture : (
           <Box key="crew:map" position="relative" width={e.props.bodyColumns} height={rowsOf(drawn.height, cell)} flexShrink={0}>
             {listArt ? <Svg source={listArt.source} alt={crewWords.header} width={drawn.width} height={drawn.height} /> : picture}
             {listArt?.layer ? <Box key="crew:list-art" position="absolute" top={0} left={0}><Svg source={listArt.layer} alt={crewWords.header} width={drawn.width} height={drawn.height} /></Box> : null}
@@ -1460,7 +1510,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       return openedLog(ui,() => $.ui.invalidate('ui.render'),TICKETS_PANE,logTop,yard,slot,entries,caption,now,e.props.scroll)
     }
     const laneCount=ticketLaneCount(yard)
-    const folded=fold.folded(!!yard.tickets?.isOn && laneCount>ticketFold.laneLimit)
+    const folded=fold.folded(autoFoldTickets(yard,slot,laneCount))
     const chosen = yard.tickets?.list.find(one => one.id === pressedCar.id && one.state !== 'dropped')
     // T492: the ticket's id and title, for the name a screen reader gives the press over its car.
     const ticketNameOf = (id: string) => { const ticket = yard.tickets?.list.find(one => one.id === id); return ticket ? ticketName(ticket) : id }
@@ -1471,7 +1521,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       pressedCar.select()
       if (list !== undefined) pressedCar.toggleList(list)
     }
-    const listBoard = slot >= TICKET_GRID_MIN && !folded && !!yard.tickets?.isOn
+    const listBoard = slot >= TICKET_GRID_MIN && !!yard.tickets?.isOn
     if (!listBoard) seatedList(yard)
     const view = viewOf(e.props.scroll)
     const shownRows = view?.rows
@@ -1487,7 +1537,6 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const cell = { width: pixelsPerColumn, height: paneRowPx }
     const sentSaid = hold === undefined ? bandNote(Date.now()) : holdingSaid(hold)
     const facts = chosen && ticketDetailsOf(chosen, yard.at, waits, replay.workers.get(chosen.id)?.rider, true)
-    const foldVisible = slot >= TICKET_GRID_MIN && yard.tickets?.isOn
     const protectedPill = (width: number, y: number, row: number) => {
       const x = columns * pixelsPerColumn - Math.round(captionLimits.right / pixelsPerColumn) * pixelsPerColumn
       const hitWidth = Math.ceil(width / pixelsPerColumn) * pixelsPerColumn
@@ -1497,7 +1546,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     // The Log pill under the last stage, and Small at the top while it shows: no card covers them.
     const protectedFor = (priorRows: number, footTop: number) => {
       const pills = protectedPill(captionLimits.pillWidth, (priorRows + footTop) * paneRowPx, priorRows + Math.round(footTop))
-      if (foldVisible) pills.push(...protectedPill(ticketFold.pillWidth, folded ? paneRowPx : 0, folded ? ticketCard.compactPillRow : 0))
+      if (listBoard) pills.push(...protectedPill(ticketFold.pillWidth, folded ? paneRowPx : 0, folded ? ticketCard.compactPillRow : 0))
       return pills
     }
     // T469: the one tall card: its rows, its pill row, and its place on the pictures as they stand (the track does not drop for it).
@@ -1535,13 +1584,13 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       pressedCar.select(id, toggle, from)
       redraw()
     }
-    // T326: the open list is state, the {lane, stage} its count key names. A press on the count of a list whose
+    // T326: the open list is state, the stage and optional lane its count key names. A press on the count of a list whose
     // card this draw could not show (clipped count, no room) keeps it open rather than closing it unseen.
-    const openList = listBoard ? (key: string) => () => {
+    const toggleList = (key: string) => () => {
       if (pressedCar.list !== key || listOverlay) pressedCar.toggleList(key)
       listSeats = undefined
       redraw()
-    } : undefined
+    }
     // The pressed car in words, with the answers to what it waits on (held four seconds with Undo, as everywhere).
     const lineFacts = drawn.kind === 'words' && facts ? { ...facts, title: facts.cardTitle } : facts
     const sheetRow = ticketFactsRoom(lineFacts, factsWidth, pixelsPerColumn, sentSaid)
@@ -1674,36 +1723,45 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       detailRows, cell, pane, protectedPills) : undefined
     const detailsOverlay = pressedCar.details && detailRows && pillIndex >= 0 ? placeTicketOverlay(layers[pillIndex], stages[pillIndex].card!,
       detailRows, cell, pane, protectedPills) : sheetOverlay
-    // Each draw lists the cell's current folded tickets. Only a cell with no count left closes the list here;
-    // a count that is off-screen or clipped just leaves the card out until it is back in view.
+    // Small keeps its direct waiting press. Check the fit of a plain count before putting a Button over its hint.
+    const listFor = (layer: TicketPicture, spot: TicketSpot) => {
+      const hits = layer.scene.buttonScene ?? layer.scene
+      const open = spot.key === pressedCar.list
+      const list = foldedTicketsFor(yard, hits, spot.key, open ? replay.workers : undefined)
+      if (open) {
+        const part = hits.parts.find(part => part.id === spot.key)!
+        listSeats = { key: spot.key, part, seats: cellTickets(yard, part).length - list.length }
+      }
+      const anchor = carSpotBox(spot, cell)
+      anchor.y += layer.top
+      if (anchor.y < pane.y || anchor.y + anchor.h > pane.y + pane.h) return undefined
+      const buttonOverhang = Math.max(0, UNSEEN.base + UNSEEN.perSpace - cell.width)
+      const obstacles = [{ x: 0, y: 0, w: slot, h: paneRowPx },
+        ...protectedPills.map(box => ({ ...box, w: box.w + buttonOverhang })), ...(tallPlan ? [tallPlan.frame] : [])]
+      for (const [i, { card, sheet }] of stages.entries()) {
+        const y = layers[i].top
+        if (card) {
+          obstacles.push({ ...card.frame, y: y + card.frame.y })
+          for (const button of card.buttons) obstacles.push({ x: button.column * cell.width,
+            y: y + button.row * cell.height, w: button.columns * cell.width, h: cell.height })
+        }
+        if (sheet) obstacles.push({ x: gutter * cell.width, y: y + sheet.top * cell.height,
+          w: factsWidth * cell.width, h: sheet.rows * cell.height })
+      }
+      // Each id takes its own car's ink (src/draw/index.ts paintSmallCar).
+      const inkOf = (t: Ticket) => { const state = ticketCarState(yard, t); return state ? neonInk[state] : neonLaneColor(ticketLaneIndex(yard, t)) }
+      // One row fits a single ticket. Longer lists need at least one ticket and the remaining count.
+      const placed = open ? placeTicketList(anchor, list, cell, pane, obstacles, inkOf)
+        : placeTicketList(anchor, list.slice(0, 2), cell, pane, obstacles)
+      if (folded && !placed?.rows.some(row => row.ticket !== undefined)) return undefined
+      return placed && { ...placed, lane: ticketLaneIndex(yard, list[0]!) }
+    }
+    // A clipped count keeps its open list until it returns. A missing count or Small waiting count closes it.
     const listOverlay = pressedCar.list === undefined || !listBoard ? undefined : (() => {
       for (const layer of layers) {
         const hits = layer.scene.buttonScene ?? layer.scene
         const spot = ticketListSpots(hits, cell).find(spot => spot.key === pressedCar.list)
-        if (!spot) continue
-        const list = foldedTicketsFor(yard, hits, spot.key, replay.workers)
-        const part = hits.parts.find(part => part.id === spot.key)!
-        listSeats = { key: spot.key, part, seats: cellTickets(yard, part).length - list.length }
-        const anchor = carSpotBox(spot, cell)
-        anchor.y += layer.top
-        if (anchor.y < pane.y || anchor.y + anchor.h > pane.y + pane.h) return undefined
-        const buttonOverhang = Math.max(0, UNSEEN.base + UNSEEN.perSpace - cell.width)
-        const obstacles = [{ x: 0, y: 0, w: slot, h: paneRowPx },
-          ...protectedPills.map(box => ({ ...box, w: box.w + buttonOverhang })), ...(tallPlan ? [tallPlan.frame] : [])]
-        for (const [i, { card, sheet }] of stages.entries()) {
-          const y = layers[i].top
-          if (card) {
-            obstacles.push({ ...card.frame, y: y + card.frame.y })
-            for (const button of card.buttons) obstacles.push({ x: button.column * cell.width,
-              y: y + button.row * cell.height, w: button.columns * cell.width, h: cell.height })
-          }
-          if (sheet) obstacles.push({ x: gutter * cell.width, y: y + sheet.top * cell.height,
-            w: factsWidth * cell.width, h: sheet.rows * cell.height })
-        }
-        // Each id takes its own car's ink (src/draw/index.ts paintSmallCar).
-        const inkOf = (t: Ticket) => { const state = ticketCarState(yard, t); return state ? neonInk[state] : neonLaneColor(ticketLaneIndex(yard, t)) }
-        const placed = placeTicketList(anchor, list, cell, pane, obstacles, inkOf)
-        return placed && { ...placed, lane: ticketLaneIndex(yard, list[0]!) }
+        if (spot && (!folded || spot.ticket === undefined)) return listFor(layer, spot)
       }
       pressedCar.closeList()
     })()
@@ -1712,6 +1770,12 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const overlay = tallOverlay ?? detailsOverlay ?? listOverlay
     const shownList = detailsOverlay ?? listOverlay
     const presses = (picture: TicketPicture, hover: string, covered?: string[]) => {
+      const openList = !listBoard ? undefined : (key: string, spot: TicketSpot) => {
+        if (!folded) return toggleList(key)
+        if (spot.ticket !== undefined) return undefined
+        const fits = key === pressedCar.list ? listOverlay : listFor(picture, spot)
+        return fits ? toggleList(key) : undefined
+      }
       if (!overlay) return { below: ticketButtons(picture.scene, cell, select, Box, Button, covered, openList, ticketNameOf), above: [] }
       const { left, top, width, height: overlayRows } = overlay.bounds
       const localTop = top - picture.top / paneRowPx

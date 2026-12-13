@@ -1,10 +1,17 @@
-import type { YardSetup } from '../types/yard.ts'
+import { approvalLevels, type YardSetup } from '../types/yard.ts'
 import type { TicketBy } from '../types/tickets.ts'
 import { guidedWords, setupLaneLimit } from './words.ts'
 
-export const setupSteps = ['steer', 'lanes', 'release'] as const
+export const setupSteps = ['steer', 'lanes', 'release', 'approvals'] as const
 export type SetupStep = typeof setupSteps[number]
 export type SetupChoice = { kind: 'default' } | { kind: 'skip' } | { kind: 'answer'; value: unknown }
+export const approvalChoices = [
+  ...approvalLevels.map((value, index) => ({
+    label: guidedWords.approvals.options[index]!, value, key: index ? value : 'default',
+    choice: index ? { kind: 'answer', value } as const : { kind: 'default' } as const,
+  })),
+  { label: guidedWords.approvals.options[3], value: undefined, key: 'skip', choice: { kind: 'skip' } as const },
+]
 export type SetupOwner = Pick<TicketBy, 'session' | 'name'> & { at: number; guided?: true; openedWithFiles?: boolean; carried?: GuideSettings }
 
 export type GuideSettings = YardSetup & {
@@ -12,7 +19,7 @@ export type GuideSettings = YardSetup & {
   folder?: 'Make one' | 'Pick one'; folderFrom?: string; moved?: true
   proposed?: string[]
 }
-type GuideAsk = 'guide' | 'role' | 'path' | 'folder' | 'git' | 'crew' | 'delivery'
+type GuideAsk = 'guide' | 'role' | 'path' | 'folder' | 'git' | 'crew' | 'delivery' | 'approvals'
 export type GuideStep = GuideAsk | 'project' | 'name' | 'move' | 'init' | 'streams' | 'members' | 'tickets' | 'command'
 export type GuidePlace = { cwd: string; hasGit: boolean; openedWithFiles: boolean; hasTicket: boolean }
 
@@ -26,8 +33,9 @@ export function guideFolderChanged(s: GuideSettings, cwd: string, carried = fals
 }
 
 export function guidedStep(s: GuideSettings, place: GuidePlace): GuideStep | undefined {
-  // A completed guide from the previous release remains complete.
-  if (s.guide === 'Skip' || s.delivery && s.release !== undefined) return
+  if (s.guide === 'Skip') return
+  // An older guide may have finished before some of today's earlier fields existed.
+  if (s.delivery && s.release !== undefined) return s.approvals && approvalLevels.includes(s.approvals) ? undefined : 'approvals'
   if (!s.guide && !s.role) return 'guide'
   if (!s.role) return 'role'
   if (!s.project) return 'project'
@@ -51,7 +59,7 @@ export function guidedStep(s: GuideSettings, place: GuidePlace): GuideStep | und
 }
 
 export function guidedAsk(step: GuideStep | undefined) {
-  if (!step || !['guide', 'role', 'path', 'folder', 'git', 'crew', 'delivery'].includes(step)) return
+  if (!step || !['guide', 'role', 'path', 'folder', 'git', 'crew', 'delivery', 'approvals'].includes(step)) return
   const key = step as GuideAsk
   const ask = guidedWords[key]
   return { step: key, id: `setup-${key}`, title: ask.title, options: [...ask.options],
@@ -61,6 +69,7 @@ export function guidedAsk(step: GuideStep | undefined) {
 
 export function guidedChoice(step: GuideAsk, choice: string, settings: GuideSettings, cwd: string): GuideSettings | undefined {
   if (!(guidedWords[step].options as readonly string[]).includes(choice)) return
+  if (step === 'approvals') return answerSetup(step, approvalChoices.find(one => one.label === choice)!.choice, [])
   return setupAnswer({ [step]: choice,
     ...(step === 'role' ? { steer: true } : {}),
     ...(step === 'path' && choice === guidedWords.path.options[0] ? { folderFrom: cwd } : {}),
@@ -91,9 +100,23 @@ export function suggestedLanes(tracked: string): string[] {
     .slice(0, setupLaneLimit).map(([folder]) => folder)
 }
 
+export function setupLanes(setup?: YardSetup) {
+  return (setup?.lanes ?? []).map((name, i) => ({ id: setup?.laneIds?.[i] ?? `setup-${i + 1}`, name, hasNoUat: true }))
+}
+
+export function setupLaneIds(lanes: string[], { settings, lastLaneNumber }: ReturnType<typeof setupOf>): string[] {
+  const ids = new Map(setupLanes(settings).map(one => [one.name, one.id]))
+  return lanes.map(name => ids.get(name) ?? `setup-${++lastLaneNumber}`)
+}
+
 export function setupAnswer(value: unknown, allLanes = false): GuideSettings {
   const raw = value as GuideSettings | null | undefined
-  const lanes = Array.isArray(raw?.lanes) ? [...new Set(raw.lanes.filter(one => typeof one === 'string' && one.trim()).map(one => one.trim()))] : undefined
+  const names = Array.isArray(raw?.lanes) ? [...new Set(raw.lanes.filter(one => typeof one === 'string' && one.trim()).map(one => one.trim()))] : undefined
+  const lanes = allLanes || raw?.crew ? names : names?.slice(0, setupLaneLimit)
+  const ids = raw?.laneIds
+  const laneIds = lanes && Array.isArray(ids) && ids.length === raw?.lanes?.length && ids.length === names?.length
+    && ids.every(id => typeof id === 'string' && /^setup-[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id.slice(6))))
+    && new Set(ids).size === ids.length ? ids.slice(0, lanes.length) : undefined
   return {
     ...Object.fromEntries((['guide', 'role', 'path', 'folder', 'git', 'crew', 'delivery'] as const).flatMap(key =>
       (guidedWords[key].options as readonly unknown[]).includes(raw?.[key]) ? [[key, raw![key]]] : [])),
@@ -103,29 +126,53 @@ export function setupAnswer(value: unknown, allLanes = false): GuideSettings {
     ...(typeof raw?.folderFrom === 'string' ? { folderFrom: raw.folderFrom } : {}),
     ...(Array.isArray(raw?.proposed) ? { proposed: raw.proposed.filter((one): one is string => typeof one === 'string' && !!one.trim()) } : {}),
     ...(typeof raw?.steer === 'boolean' ? { steer: raw.steer } : {}),
-    ...(lanes ? { lanes: allLanes || raw?.crew ? lanes : lanes.slice(0, setupLaneLimit) } : {}),
+    ...(lanes ? { lanes } : {}),
+    ...(laneIds ? { laneIds } : {}),
     ...(typeof raw?.release === 'string' || raw?.release === null ? { release: raw.release } : {}),
+    ...(raw?.approvals && approvalLevels.includes(raw.approvals) ? { approvals: raw.approvals } : {}),
   }
 }
 
 export function answerSetup(step: SetupStep, choice: SetupChoice, suggestions: string[]): YardSetup {
   if (choice.kind === 'skip') return {}
-  if (choice.kind === 'default') return setupAnswer({ [step]: { steer: true, lanes: suggestions, release: null }[step] })
+  if (choice.kind === 'default') return setupAnswer({ [step]: { steer: true, lanes: suggestions, release: null, approvals: approvalLevels[0] }[step] })
   return setupAnswer({ [step]: choice.value })
 }
 
 type SetupLine = { at: number; answer: YardSetup; step?: SetupStep | 'guided' }
-export function setupOf(files: readonly string[]): { settings?: GuideSettings; next?: SetupStep } {
+export function setupOf(files: readonly string[], carried?: GuideSettings): { settings?: GuideSettings; next?: SetupStep; lastLaneNumber: number } {
   const entries = files.flatMap(file => file.split('\n').flatMap(line => {
     try {
       const value = JSON.parse(line) as Partial<SetupLine> | null
-      return value && Number.isFinite(value.at) && value.answer && typeof value.answer === 'object'
-        ? [{ at: value.at!, answer: setupAnswer(value.answer, value.step === 'guided'), step: value.step }] : []
+      if (!value || !Number.isFinite(value.at) || !value.answer || typeof value.answer !== 'object') return []
+      const answer = setupAnswer(value.answer, value.step === 'guided')
+      // Only an empty answer means Skip. Don't silently finish on an unknown level.
+      if (value.step === 'approvals' && !answer.approvals && Object.keys(value.answer).length) return []
+      return [{ at: value.at!, answer, step: value.step }]
     } catch { return [] }
   })).sort((a, b) => a.at - b.at)
-  const next = entries.some(one => !one.step) ? undefined : setupSteps.find(step => !entries.some(one => one.step === step))
+  // Removed lanes can still have tickets. Reserve their numbers across saves and restarts.
+  const settings: GuideSettings = {}
+  let lastLaneNumber = 0
+  for (const answer of [carried, ...entries.map(one => one.answer)]) {
+    if (!answer) continue
+    if (answer.lanes) {
+      // An older chat can write names without ids after a newer chat's save.
+      delete settings.laneIds
+      for (const { id } of setupLanes(answer)) lastLaneNumber = Math.max(lastLaneNumber, Number(id.slice(6)))
+    }
+    Object.assign(settings, answer)
+  }
+  // Crew edits used to finish the first three steps. Preserve that progress,
+  // but only an approval choice or an explicit Skip finishes the new step.
+  const previousDone = entries.some(one => !one.step) || (settings.delivery && settings.release !== undefined)
+  const next = setupSteps.find(step => {
+    if (step === 'approvals' ? settings.approvals : previousDone) return false
+    return !entries.some(one => one.step === step)
+  })
   return {
-    ...(entries.length ? { settings: Object.assign({}, ...entries.map(one => one.answer)) } : {}),
+    lastLaneNumber,
+    ...(carried || entries.length ? { settings } : {}),
     ...(next === undefined ? {} : { next }),
   }
 }

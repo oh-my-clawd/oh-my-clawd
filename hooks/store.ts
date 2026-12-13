@@ -10,15 +10,12 @@ export function missingStoreFile(error: unknown): boolean {
 
 export async function optionalText($: EngineInterface, file: string): Promise<string | undefined> {
   try {
-    return String(await $.fs.read(file))
+    const text = await $.fs.read(file)
+    return text === undefined ? undefined : String(text)
   } catch (error) {
     if (missingStoreFile(error)) return undefined
     throw error
   }
-}
-
-export async function linesForAppend($: EngineInterface, file: string): Promise<string[]> {
-  return (await optionalText($, file))?.split('\n').filter(line => line.trim() !== '') ?? []
 }
 
 // This one short-lived host process owns the lock, the fresh scan and the durable

@@ -270,6 +270,8 @@ export type Yard = {
   work: Work[]
   actors: Actor[]
   decisions: Decision[]
+  /** Wait keys of releases confirmed in chat that Git has yet to settle. Never shown as questions. */
+  pendingReleases?: string[]
   /** The decision log, newest first. */
   answers: Answer[]
   /** Clashes between pieces of work, by work id, one per pair of trains. */
@@ -288,8 +290,10 @@ export type Yard = {
   tickets?: Tickets
 }
 
+export const approvalLevels = ['none', 'merges', 'team'] as const
 export type YardSetup = {
-  steer?: boolean; lanes?: string[]; release?: string | null
+  steer?: boolean; lanes?: string[]; laneIds?: string[]; release?: string | null
+  approvals?: typeof approvalLevels[number]
   role?: 'Director' | 'Conductor'; git?: 'Yes' | 'Later'; project?: string
   priority?: 'Look' | 'Words' | 'Launch'; crew?: 'Assemble' | 'Change it'; delivery?: 'Nothing yet' | 'Type it'
 }

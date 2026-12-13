@@ -71,7 +71,7 @@ export function codexDays(sessions: string, now: number, count = 2): string[] {
   })
 }
 
-/** A cold start looks a week back; after that two days plus the recently active logs already seen. */
+/** A cold start scans today and the six preceding local dates. */
 const COLD_DAYS = 7
 
 /** Keep this cache per repository. Unchanged files cost a stat, including those outside it. */
@@ -84,8 +84,11 @@ export async function readCodexRuns(sessions: string, repo: CodexRepo, now: numb
   }))
   // A resumed session keeps writing to the file of the day it started: keep recently active logs in the scan.
   const listed = new Set(days.flat())
-  // Quiet ones too: an old log resumed later shows a new mtime. Bounded to the 20 newest, one stat each.
-  const kept = [...cache].filter(([path]) => !listed.has(path)).sort((a, b) => b[1].mtime - a[1].mtime).slice(0, 20).map(([path]) => path)
+  // Keep the 20 newest, preferring known rollouts, plus every log still within the quiet window.
+  const kept = [...cache].filter(([path]) => !listed.has(path))
+    .sort(([, a], [, b]) => Number(b.rollout !== undefined) - Number(a.rollout !== undefined) || b.mtime - a.mtime)
+    .filter(([, entry], i) => i < 20 || now - entry.mtime <= limits.quietMs)
+    .map(([path]) => path)
   const paths = [...listed, ...kept]
   const stamps = await Promise.all(paths.map(path => io.stat(path)))
   const present = new Set<string>()

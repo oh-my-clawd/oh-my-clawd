@@ -46,10 +46,9 @@ export function unseen(Button: ElementConstructor<ButtonProps>, key: string, nam
 /** Use the engine's constructors so the rendered Buttons can be tested without JSX. */
 export function ticketButtons(scene: Scene & { buttonScene?: Scene; buttonCover?: PixelBox }, cell: Cell, select: (id: string) => () => void,
   Box: ElementConstructor<BoxProps>, Button: ElementConstructor<ButtonProps>, covered: readonly string[] = [],
-  openList?: (key: string) => () => void, nameOf: (ticket: string) => string = ticket => ticket) {
+  openList?: (key: string, spot: TicketSpot) => (() => void) | undefined, nameOf: (ticket: string) => string = ticket => ticket) {
   const hits = scene.buttonScene ?? scene
   const targets = [...carSpots(hits, cell), ...ticketSignalSpots(hits, cell)]
-  // T400: with a list, every count opens it; without one, a waiting count still picks its hidden ticket.
   const counts: TicketSpot[] = openList ? ticketListSpots(hits, cell) : ticketOverflowSpots(hits, cell)
   const overflow = 'side' in hits && hits.side === true
     ? counts.flatMap(count => openSpot(count, targets, cell, hits.width)) : counts
@@ -57,10 +56,16 @@ export function ticketButtons(scene: Scene & { buttonScene?: Scene; buttonCover?
   const siding = smallCarSpots(hits, cell).flatMap(spot => cover ? outsidePill(spot, cover, cell) : [spot])
   // The full-car buttons end inside their plates, and the count sits on a row above the siding.
   const shown = (spot: TicketSpot) => spot.ticket === undefined || !covered.includes(spot.ticket)
-  const carPresses = [...siding, ...targets, ...(openList ? [] : overflow as CarSpot[])].filter(shown)
+  const carPresses = [...siding, ...targets].filter(shown)
     .map(spot => ({ spot, press: select(spot.ticket), name: (spot.key.startsWith('signal:') ? pressNames.waits : pressNames.ticket)(nameOf(spot.ticket)) }))
-  const listPresses = openList ? overflow.filter(shown).map(spot => ({ spot, press: openList(spot.key), name: pressNames.list })) : []
-  return [...carPresses, ...listPresses].map(({ spot, press, name }) => Box({
+  // Without a list, a waiting count picks its ticket and a plain count leaves the pointer to its title.
+  const countPresses = overflow.filter(shown).flatMap(spot => {
+    const press = openList?.(spot.key, spot)
+    if (press) return [{ spot, press, name: pressNames.list }]
+    if (spot.ticket === undefined) return []
+    return [{ spot, press: select(spot.ticket), name: pressNames.ticket(nameOf(spot.ticket)) }]
+  })
+  return [...carPresses, ...countPresses].map(({ spot, press, name }) => Box({
     key: `at:${spot.key}`, position: 'absolute', top: spot.row, left: spot.column,
     children: unseen(Button, spot.key, name, NBSP.repeat(spot.spaces), press),
   }))

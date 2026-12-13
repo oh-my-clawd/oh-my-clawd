@@ -86,6 +86,11 @@ export function ticketLaneCount(yard: Yard): number {
   return new Set(yard.tickets?.list.filter(t => t.state !== 'dropped').map(t => laneOf(t,known))).size
 }
 
+export function autoFoldTickets(yard: Yard, width: number, laneCount: number): boolean {
+  if (!yard.tickets?.isOn || laneCount === 0) return false
+  return laneCount > w.ticketFold.laneLimit || (width >= TICKET_GRID_MIN && Array.isArray(neonTicketGrid(yard, width)))
+}
+
 /** The board keeps the latest Live ticket in each row. Dropped tickets never take a place. */
 function shownTickets(yard: Yard): Ticket[] {
   const all = (yard.tickets?.list ?? []).filter(t => t.state !== 'dropped')
@@ -97,7 +102,12 @@ const isLive = (t: Ticket) => t.stage === 'live' && t.state === 'open'
 
 // The former rider lookup is now also the source of the team's mark.
 export const riderOf = ticketLead
-const onRoof = (t: Ticket) => t.state === 'open' && t.stage !== 'live' ? t.workers?.rider : undefined
+const roofWorkers = (t: Ticket) => t.state === 'open' && t.stage !== 'live' ? t.workers : undefined
+const onRoof = (t: Ticket) => roofWorkers(t)?.rider
+// Only live helpers and replay visits take roof cues or affect priority. The steering chat has no visit.
+export const hasHelperRider = (workers?: TicketWorkers) =>
+  workers?.rider !== undefined && (workers.rider.actor.kind === 'agent' || workers.replay !== undefined)
+const riderPriority = (t: Ticket) => Number(hasHelperRider(roofWorkers(t)))
 const leadLastSeen = (lead: Actor | undefined, now: number) => lead?.kind === 'chat' &&
   (lead.status === 'failed' || lead.status === 'idle' && now - lead.seenAt > LAST_SEEN_MS)
   ? w.yardLastSeen(Math.max(0, now - lead.seenAt)) : undefined
@@ -120,6 +130,27 @@ export function ticketCarState(yard: Yard, t: Ticket): 'stop' | 'wait' | undefin
   return waitColor(waitPriority(ticketAttention(yard).waitOf(t), yard.at))
 }
 
+/** A Full count names a lane and stage. A Small count has no parent and spans the whole stage. */
+export function foldedTicketsFor(yard: Yard, scene: Pick<Scene, 'parts'>, key: string, workers?: ReadonlyMap<string, TicketWorkers>) {
+  const count = scene.parts.find(part => part.id === key)
+  if (!count) return []
+  const { parent } = count
+  const stage = TICKET_STAGES[Number(key.slice(key.lastIndexOf(':') + 1))]
+  const lanes = new Set(yard.lanes.map(lane => lane.id))
+  const full = new Set(scene.parts.filter(part => part.kind === 'train').map(part => part.id))
+  const hidden = (yard.tickets?.list ?? []).filter(ticket => ticket.state !== 'dropped' && ticket.stage === stage &&
+    (parent === undefined || ticketLanePartId(ticket.lane !== undefined && lanes.has(ticket.lane) ? ticket.lane : '') === parent) &&
+    !full.has('car:' + partId(ticket.id)))
+  // Seat counts and fit checks need only the membership. Order the rows when the list is open.
+  if (!workers) return hidden
+  const { waitOf } = ticketAttention(yard)
+  return hidden
+    .map(ticket => ({ ticket, waits: !!waitOf(ticket).wait, worker: ticket.state === 'open' && hasHelperRider(workers.get(ticket.id)) }))
+    .sort((a, b) => Number(b.waits) - Number(a.waits) || Number(b.worker) - Number(a.worker) ||
+      b.ticket.stageSince - a.ticket.stageSince || Number(a.ticket.id.slice(1)) - Number(b.ticket.id.slice(1)))
+    .map(row => row.ticket)
+}
+
 /** Stable priority within a crowded cell. Each lane and stage gets its own places. */
 export function carsShown(yard: Yard): Set<string> {
   const cars = shownTickets(yard)
@@ -129,7 +160,7 @@ export function carsShown(yard: Yard): Set<string> {
 }
 
 function fullCarsShown(yard: Yard, cars: Ticket[], priority: ReadonlyMap<string, number>): Set<string> {
-  const order = [...cars].sort((a, b) => Number(!!onRoof(b)) - Number(!!onRoof(a))
+  const order = [...cars].sort((a, b) => riderPriority(b) - riderPriority(a)
     || priority.get(a.id)! - priority.get(b.id)!
     || Number(a.state !== 'open') - Number(b.state !== 'open')
     || b.stageSince - a.stageSince
@@ -453,7 +484,7 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
   const priority = new Map(all.map(t => [t.id, waitPriority(attention.get(t.id)!, now)]))
   const stageCells = TICKET_STAGES.map(stage => all.filter(t => t.stage === stage))
   // Compact seats cars across each whole stage in its own order.
-  if (folded) for (const cell of stageCells) cell.sort((a,b) => Number(!!onRoof(b)) - Number(!!onRoof(a)) ||
+  if (folded) for (const cell of stageCells) cell.sort((a,b) => riderPriority(b) - riderPriority(a) ||
     b.addedAt-a.addedAt || b.stageSince-a.stageSince || a.id.localeCompare(b.id))
   const shown = folded ? new Set(stageCells.flatMap(cell => cell.slice(0,ticketsPerCell).map(t => t.id))) : fullCarsShown(yard, all, priority)
   const decision = new Map(yard.decisions.map(d => [d.id,d]))
@@ -527,7 +558,7 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
       const reserve = !sideBySide && fitWidth >= minWidth+R.signalReserve ? R.signalReserve : 0
       const signalOnNose = reserve === 0
       const hidden = cell.filter(t => !tickets.includes(t))
-      const sidingTickets = siding ? hidden.slice().sort((a,b) => Number(!!onRoof(b)) - Number(!!onRoof(a)) ||
+      const sidingTickets = siding ? hidden.slice().sort((a,b) => riderPriority(b) - riderPriority(a) ||
         b.stageSince-a.stageSince || Number(a.id.slice(1)) - Number(b.id.slice(1))).slice(0,stacked ? 4 : oneSmall ? 1 : 2) : []
       const counted = hidden.filter(t => !sidingTickets.includes(t))
       const chipRoom = counted.length ? chipWidth(counted.length) : 0
@@ -672,10 +703,9 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
  */
 export function sideTicketGrid(yard: Yard, width: number, now = yard.at, selected?: string, room?: number): TicketScene | string[] {
   const full = sideStations(yard,width,now,selected,room,false), pane = w.ticketPaneRoom(room)
-  // Taller than the pane it stands in, the board folds every station to one row, as the Small board does, so nothing scrolls.
   if (Array.isArray(full) || pane === undefined || full.height <= pane) return full
-  const small = sideStations(yard,width,now,selected,room,true)
-  return Array.isArray(small) || small.height <= pane ? small : ticketLines(yard)
+  // As on the wide board, keep the folded picture at its full height so extra rows can scroll.
+  return sideStations(yard,width,now,selected,room,true)
 }
 
 function sideStations(yard: Yard, width: number, now: number, selected: string | undefined, room: number | undefined, small: boolean): TicketScene | string[] {

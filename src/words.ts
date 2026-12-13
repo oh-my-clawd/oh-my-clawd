@@ -1,4 +1,4 @@
-import type { Actor, Answer, Decision, Stage, ToolFamily, Work, Yard } from '../types/yard.ts'
+import type { Actor, Answer, Decision, Stage, ToolFamily, Work, Yard, YardSetup } from '../types/yard.ts'
 import type { GuideStep, GuideSettings } from './setup.ts'
 import type { Batch as SnapBatch } from './snaps.ts'
 
@@ -15,6 +15,7 @@ export const thresholds = {
   nightcapMinutes: 60, // DESIGN.md §5: idle critter (c-chrome on the board).
   staleDays: 14, // NorthStar.dc.html: stale siding hover title.
   logRows: 3, // NorthStar.dc.html: renderVals log, bottom of signal box.
+  digestLookbackMs: 120_000, // A row can be stamped before a turn and reach the Log after it.
   allowWhatLength: 10, // LAYOUT.md section 15: longest permission subject beside a signal.
   lastToolSeconds: 90, // T89: a working chat keeps its last tool's loop this long after the call ends, then thinks (the model may be writing a long answer).
   backgroundRunMinutes: 60, // T90: a background command keeps its chat at work this long at most when no word of its end arrives.
@@ -54,7 +55,11 @@ export const ticketRevertSubject = /^Revert "(.+)"$/
 export const ticketRevertTarget = /^This reverts commit ([0-9a-f]{40,64})[.,]/m
 // Git searches whole messages. The subject parser decides which hits count.
 export const ticketHistoryGrep = '^(Merge )?T[0-9]+[a-z]?[:, +-]|^[Rr]elease[[:space:]]+[vV]?[0-9]+\\.[0-9]+|^Revert "'
-export const ticketVersionTag = /^v?\d+(?:\.\d+)+(?:[-+][\w.-]+)?$/i
+export const ticketVersionTag = /^v?\d+(?:\.\d+)+(?:\+[\w.-]+)?$/i
+// A configured prefix also allows custom tag names. Exclude only version-shaped prereleases.
+export const isReleaseTag = (name: string, prefix?: string): boolean => prefix === undefined
+  ? ticketVersionTag.test(name)
+  : name.startsWith(prefix) && !/^v?\d+(?:\.\d+)+-/i.test(name.slice(prefix.length))
 
 const codexBeatMs = 100
 export const codexRuns = {
@@ -75,9 +80,10 @@ export const codexRuns = {
 export type CodexAction = keyof typeof codexRuns.actions
 
 /** The ticket reference used in a helper's own brief. */
-const helperTicketPattern = /(?<![\p{L}\p{M}\p{N}_])_*(T\d+)_*(?![\p{L}\p{M}\p{N}_])/gu
-export const helperTicketIds = (text: string): string[] => [...new Set(Array.from(text.matchAll(helperTicketPattern), match => match[1]!))]
-export const isHelperTicketId = (id: unknown): id is string => typeof id === 'string' && /^T\d+$/.test(id)
+const helperTicketPattern = /(?<![\p{L}\p{M}\p{N}_])_*(T-?\d+[a-z]?)_*(?![\p{L}\p{M}\p{N}_])/gu
+export const helperTicketIds = (text: string): string[] =>
+  [...new Set(Array.from(text.matchAll(helperTicketPattern), match => ticketIdOf(match[1])).filter(id => id !== undefined))]
+export const isHelperTicketId = (id: unknown): id is string => typeof id === 'string' && /^T\d+[a-z]?$/.test(id)
 export const helperLaunch = {
   labelChars: 120, windowMs: 30_000,
 } as const
@@ -469,7 +475,7 @@ export const ticketCard = {
 /** T469: the tall ticket card. It stands `standOff` px off the picked car and its light, never under `minStandOff` once snapped;
  *  each answer is a soft box `answerInset` px in from the card's edge and `answerTrim` px shorter than its rows, white from `answerTop` to `answerBottom`,
  *  with a 1 px cool edge at `answerEdgeOpacity` (glassPill's own; the held answer's amber edge, `heldEdgeOpacity`, replaces it). */
-export const tallCard = { standOff: 12, minStandOff: 8, answerInset: 8, answerTrim: 3, answerRadius: 6, answerTop: .1, answerBottom: .03,
+export const tallCard = { sideMinColumns: 48, standOff: 12, minStandOff: 8, answerInset: 8, answerTrim: 3, answerRadius: 6, answerTop: .1, answerBottom: .03,
   answerEdgeOpacity: .5, heldEdgeOpacity: .8, pointerPx: 1, dotRadius: 3 } as const
 export const ticketLane = { top: 28, insetPx: 12, radiusPx: 10, edgePx: 1,
   sleeperY: 5, sleeperHeight: 1, nameX: 38, nameY: 52, nameSize: 12.5 } as const
@@ -1723,6 +1729,13 @@ export const identityLimits = { waitMs: 10_000, retryMs: 300_000, appReads: 12 }
 export const heartbeatWriteMs = 1000
 export const heartbeatTimerGraceMs = 2000
 export const setupLaneLimit = 3
+const skipSetup = 'Skip'
+const approvals = {
+  title: 'What can the lead approve on its own?',
+  options: ['Ask every time', 'Merges', 'All three', skipSetup],
+  why: 'Merges need a passed review. “All three” adds starting builders and moving tickets between Idea, Mock-up and Approved.',
+  reserved: 'Releases, going live and deleting branches or worktrees always need your Yes.',
+} as const
 export const guidedWords = {
   guide: { title: 'Want the guided start?', options: ['Guide me', 'Skip'] },
   role: { title: 'Who leads this project?', options: ['Director', 'Conductor'], why: 'The lead takes your ideas, plans the work and asks you for every decision.' },
@@ -1738,6 +1751,7 @@ export const guidedWords = {
   rule: 'While the guided start is open, follow its steps in order and ask nothing of your own.',
   crew: { title: 'Assemble this crew?', options: ['Assemble', 'Change it'], why: '"Change it": say in the chat who should join.' },
   delivery: { title: 'How do changes reach users?', options: ['Nothing yet', 'Type it'], why: 'The lead uses your command only after your Yes.' },
+  approvals: { ...approvals, why: `${approvals.why} ${approvals.reserved}` },
   waitInBand: (title: string) => `"${title}" is in the Oh My Clawd band above the prompt. Wait for the person's press there; do not ask it in the chat.`,
   init: 'Set up Git in this folder: git init, then a first commit.',
   nameChat: (role: string) => `Name this chat "${role} <Name> Clawd": pick your own middle name, one word.`,
@@ -1772,9 +1786,13 @@ export const setupWords = {
   steer: 'Is this chat the one you steer from?',
   lanes: 'Which parts of the project are lanes?',
   release: 'How does a change go live here?',
+  approvals: approvals.title,
+  approvalOptions: approvals.options,
+  approvalDetail: approvals.why,
+  approvalLimits: approvals.reserved,
   yes: 'Yes',
   no: 'No',
-  skip: 'Skip',
+  skip: skipSetup,
   oneLane: 'One lane',
   suggested: (lanes: readonly string[]) => lanes.join(', '),
   nothingYet: 'Nothing yet',
@@ -1811,11 +1829,22 @@ export const rules = [
   "Don't wake a big idle chat for a small thing; a timer checks in code and wakes a chat only when something changed.",
   "The scribe keeps the paper trail: a small, fresh chat on a cheap model, woken by commits, merges, ticket moves and closed asks, not by a timer alone; it writes only real changes and answers the lead's questions.",
 ].join('\n')
-export const rulesText = () => `Oh My Clawd rules v${RULES_VERSION}\n${rules}`
-export const ticketPromptV2 = (orchestrator?: string) => [
+const approvalRules = {
+  none: 'the lead must ask the person every time.',
+  merges: 'the lead may approve merges on its own once the review has passed; for everything else it asks the person.',
+  team: 'the lead may, on its own, approve merges once the review has passed, start builders and move tickets between Idea, Mock-up and Approved.',
+}
+export function rulesText(approvals?: YardSetup['approvals']) {
+  const shared = `Oh My Clawd rules v${RULES_VERSION}\n${rules}`
+  if (!approvals) return shared
+  return `${shared}\nIn this project ${approvalRules[approvals]} Releases, going live and deletions always need the person's Yes.`
+}
+export const ticketPromptV2 = (orchestrator?: string, approvals?: YardSetup['approvals']) => [
   'Oh My Clawd tickets are on. Use the ticket tool to add work, take it and link its branch.',
   'Include the ticket id when you file an ask. The mod files engine cards and next-step questions itself.',
-  'Advance a ticket in response to an answer only when the person explicitly approves that step.',
+  approvals === 'team'
+    ? 'In this project the lead may move tickets between Idea, Mock-up and Approved on its own. Building, Review and Live still follow git.'
+    : 'Advance a ticket in response to an answer only when the person explicitly approves that step.',
   orchestrator === undefined ? 'Use ticket orchestrate to record the chat that steers this repository.' : `The orchestrator chat here is ${orchestrator}.`,
 ].join('\n')
 export const ticketToolV2 = {
@@ -1826,7 +1855,7 @@ const ticketSweepKinds = { dropped: 'dropped', 'older-live': 'older Live ticket'
 const staleIdeaDays = 14
 const mergeBranchSubject = /^Merge branch(?:es)? ('[^']+'(?:(?:, | and )'[^']+')*)(?: into .+)?$/
 export const ticketSweep = {
-  description: 'Sweep lists dropped tickets, older Live tickets, stale ideas and tickets whose linked branch is gone without a merge, and local branches that hold nothing new (every commit on the trunk, or only merges of it). It is read only. The Director puts the candidates in one board ask per release. Use archive with an id and a reason for each ticket chosen by the person. Archive keeps the id and history in the log and refuses open tickets waiting on a decision. A branch is deleted only by a chat, after the person\'s yes.',
+  description: 'Sweep lists dropped tickets, older Live tickets, stale ideas and tickets whose linked branch is gone without a merge, and local branches that hold nothing new (every commit on the trunk, or only merges of it). It is read only. Before packing each release, the Director files one board ask listing the tickets and branches. Reuse id tidy and put the version from .claude-plugin/plugin.json in the title as a separate word. Use archive with an id and a reason for each ticket chosen by the person. Archive keeps the id and history in the log and refuses open tickets waiting on a decision. A branch is deleted only by a chat, after the person\'s yes.',
   reasonLimit: 120,
   staleIdeaDays,
   branchesInMerge: (subject: string): string[] =>
@@ -1847,6 +1876,10 @@ export const ticketSweep = {
   row: (one: { id: string; title: string; lane?: string; kind: keyof typeof ticketSweepKinds; reason: string }): string =>
     `${one.id} · ${one.title} · ${one.lane ?? 'no lane'} · ${ticketSweepKinds[one.kind]} · ${one.reason}`,
   failed: (why: string) => `Sweep failed: ${why}`,
+  stopped: (version: string) => `Pack stopped until you file a board decision with id tidy and ${version} in its title.`,
+  skipped: 'Skipped the tidy question (--urgent).',
+  packed: (count: number, bytes: number, path: string) => `Packed ${count} files, ${(bytes / 1024).toFixed(1)} KB, into ${path}`,
+  packFailed: (why: string) => `Pack failed: ${why}`,
   usage: 'Usage: node tools/sweep.mjs [--json]',
 }
 export const askToolV2 = 'File a decision for the person in Oh My Clawd. Use a plain title, a short why and outcomes for the choices. Include the ticket id. The asking chat receives the answer from the shared log. Engine question or start cards are filed by the mod.'
@@ -1917,6 +1950,8 @@ export const noDrift = {
 }
 
 export const crewLimits = {
+  /** T498: leave the held thing room on the left and one clear column before the words. */
+  list: { scale: 2, figureColumns: 6, textColumn: 7, figureRows: 2, x: 20, footInset: 4, restRows: 3 },
   meter: { coldMs: thresholds.hourMs, width: 64, height: 3, baseline: 5, tagGap: 6, tagFont: 10.5 },
   labelPitch: 16, topClear: 4, capHeight: 0.72, branchAir: 8,
   caption: { x: 20, baseline: 16, font: 11, weight: 400, pad: 4 },

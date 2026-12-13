@@ -57,6 +57,8 @@ A minimal `tracks.json` in the repository root with two lanes (`branch` is a nam
 }
 ```
 
+With no remote and no branch named `main`, `master`, `trunk` or `develop`, the Yard takes the first local branch by name as its trunk. Name your trunk `main` or, if you have an `origin` remote, run `git remote set-head origin <branch>`.
+
 ## Commands
 
 - `/clawd` opens the pane.

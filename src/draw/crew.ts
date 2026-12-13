@@ -1,5 +1,5 @@
 import type { Crew, CrewBar, CrewChat, CrewLabel, CrewLayout, Stop } from '../../types/crew.ts'
-import { crewLimits, crewWords as cw, critterLife, leadHat, moveTimes, poseSecondMs, words } from '../words.ts'
+import { crewLimits, crewWords as cw, critterLife, leadHat, moveTimes, paneRowPx, poseSecondMs, words } from '../words.ts'
 import { clipCastName } from '../names.ts'
 import { moveBegin, roofMove, seekOneShots, settledRoof, windowInk } from './moves.ts'
 import { cueSession, type Cue } from './playlist.ts'
@@ -67,6 +67,17 @@ function critter(writer: ReturnType<typeof neonWriter>, x: number, feet: number,
   // Away from its seat the chat leaves the dashed outline; a landing's is there from the start, a leap's from the moment it is gone.
   const hang = windowInk(cue, clock.now, cue.move === 'leap' ? trip.away : 0, trip.contact, vacant)
   return settledRoof(cue, clock.now, hang + trip.art + trip.feet + trip.settled, still)
+}
+
+/** Only the stop's occupant (or empty seat). No travel cues or transitions in the words list. */
+export function crewFigure(chat: CrewChat, cell: number, now?: number) {
+  const { figureColumns, figureRows, x, footInset, scale } = crewLimits.list
+  const width = Math.floor(figureColumns * cell), height = figureRows * paneRowPx
+  const writer = neonWriter('full')
+  const seat = chat.state === 'waiting' ? { ...chat, away: true } : chat
+  const art = critter(writer, x, height - footInset, scale, chat.id, seat, now === undefined ? undefined : { now })
+  const source = writer.finish(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs/>${art}</svg>`)
+  return { source, width, height }
 }
 
 function toolTile(x: number, y: number, size: number, tool: string, running: boolean): string {

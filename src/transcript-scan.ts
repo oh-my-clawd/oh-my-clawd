@@ -6,7 +6,7 @@ import { transcriptLimits as limits } from './words.ts'
 
 /** Yield bounded records, projected metadata, true for a delivery match, or null at the nesting cap. */
 async function* records(path: string, oversized: () => ReturnType<typeof oversizedRecord>,
-  maxBytes?: number): AsyncGenerator<string | true | null> {
+  maxBytes?: number, unfinished?: () => void): AsyncGenerator<string | true | null> {
   const stream = createReadStream(path, {
     highWaterMark: limits.chunkBytes,
     ...(maxBytes === undefined ? {} : { end: maxBytes - 1 }),
@@ -40,9 +40,17 @@ async function* records(path: string, oversized: () => ReturnType<typeof oversiz
       start = end + 1
     }
   }
-  if (used > 0 && used <= partial.length) yield partial.toString('utf8', 0, used)
-  const projected = large?.result()
-  if (projected !== undefined) yield projected
+  if (large) {
+    const projected = large.result()
+    if (projected !== undefined) yield projected
+    else unfinished?.()
+  } else if (used > 0) {
+    const tail = partial.toString('utf8', 0, used)
+    if (unfinished) {
+      try { JSON.parse(tail) } catch { unfinished(); return }
+    }
+    yield tail
+  }
 }
 
 export type TranscriptRequest =
@@ -89,7 +97,7 @@ export async function scanTranscript(request: TranscriptRequest): Promise<Transc
     const matches = landedPrompt(request.text, request.since)
     let inconclusive = false
     try {
-      for await (const line of records(request.path, oversized)) {
+      for await (const line of records(request.path, oversized, undefined, () => { inconclusive = true })) {
         if (line === null) inconclusive = true
         else if (line === true || matches(line)) return true
       }

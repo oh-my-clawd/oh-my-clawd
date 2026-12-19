@@ -93,8 +93,9 @@ export function fitCaption(runs: { text: string; ink: string; mono?: boolean }[]
   })
 }
 
-const gaugeWordsWidth = Math.ceil(textAdvance(crewWords.context(crewWords.percent(100)), 'words', 400, metrics.panel.doingSize))
-const warningWidth = Math.ceil(textAdvance(idleWarning, 'words', 400, metrics.panel.doingSize))
+// T537: measured when asked, not at load, so they use the widths of the platform the wiring tells (text-width.ts).
+const gaugeWordsWidth = () => Math.ceil(textAdvance(crewWords.context(crewWords.percent(100)), 'words', 400, metrics.panel.doingSize))
+const warningWidth = () => Math.ceil(textAdvance(idleWarning, 'words', 400, metrics.panel.doingSize))
 
 export function fitBandGauge({ rows, questionsEnd, contentPx, bodyWidth, stage, stageTop, reading, window, control, cell, native = false, warn = false }: {
   rows: number; questionsEnd: number; contentPx: number; bodyWidth: number
@@ -109,7 +110,7 @@ export function fitBandGauge({ rows, questionsEnd, contentPx, bodyWidth, stage, 
     const columns = Math.ceil(picture.width / cell)
     return columns * cell <= bodyWidth - stageRight ? { picture, columns } : undefined
   }
-  return (warn ? fit(gaugeWordsWidth, warningWidth) : undefined) ?? fit(gaugeWordsWidth) ?? fit(0)
+  return (warn ? fit(gaugeWordsWidth(), warningWidth()) : undefined) ?? fit(gaugeWordsWidth()) ?? fit(0)
 }
 
 export function bandStatusRow(caption: ReturnType<typeof captionFor>, width: number, glassHeight: number, gaugeWidth = 0) {

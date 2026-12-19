@@ -8,7 +8,7 @@ import { draw, drawTicketsOff, ticketWriter, sourceBudget, type TicketRailSlide 
 import { yardMapWriter } from '../src/draw/yardmap.ts'
 import { liveYard, pendingPress, ticketMovesBetween } from './live.ts'
 import { drawHover } from '../src/draw/hover.ts'
-import { carSpotBox, CELL, sidingCountSpot } from '../src/answering.ts'
+import { CELL } from '../src/answering.ts'
 import { burstTimes, emptyScore, enqueue, queueEvents, nextCueAt, cueAt, cueSession, showCues, OLD_NEWS_MS, visibleStart, visitsRoof, type Cue, type MoveFact, type MoveFits, type Reading } from '../src/draw/playlist.ts'
 import { onYardRoof, projectYardMoves, yardMapMoves } from '../src/draw/yard-moves.ts'
 import { readNoticeLines, yardEvents } from '../src/model.ts'
@@ -16,7 +16,7 @@ import { waitKey } from '../src/decisions.ts'
 import { openWaits, orchestratorName } from '../src/tickets.ts'
 import { captionFits, captionLimits, clip, crewLimits, crewWords, ellipsis, isBurst, logWords, mod, motionTimes, moveTimes, paneRowPx, projectPaneMinHeight, raceCar, tabEntry, ticketCard, ticketFold, ticketLane, ticketList, ticketPaneRoom, ticketTab, ticketWelcome, words, yardSide } from '../src/words.ts'
 import { emptyCaption, seatFoot, type CaptionLine } from '../src/caption.ts'
-import { grown, hasHelperRider, neonTicketGrid, projectPaneHeight, sideTicketGrid, TICKET_GRID_MIN, ticketBoardLeft, ticketHeaders, ticketLaneScene, ticketLines, ticketWelcomeCopy, type TicketScene } from '../src/layout/tickets.ts'
+import { foldedTicketsFor, grown, hasHelperRider, neonTicketGrid, projectPaneHeight, sideTicketGrid, TICKET_GRID_MIN, ticketBoardLeft, ticketHeaders, ticketLaneScene, ticketLines, ticketWelcomeCopy, type TicketScene } from '../src/layout/tickets.ts'
 import type { TicketPicture, TicketPictureBand } from '../src/ticket-details.ts'
 import { TICKET_STAGES } from '../types/tickets.ts'
 import { ticketLanePartId } from '../src/ticket-geometry.ts'
@@ -771,14 +771,14 @@ const TICKETS_TAB='oh-my-clawd-tickets'
 let lastTickets: { yard: Yard; key:string; drawn: TicketDrawn } | undefined
 let ticketEpoch: number | undefined
 
-export { foldedTicketsFor } from '../src/layout/tickets.ts'
+export { foldedTicketsFor }
 
 type TicketSeatChange = { before: TicketScene; buttons: TicketScene; pickedBefore?: string; at: number }
 let ticketRails: { repo: string; slot: number; room?: number; picked?: string; scene: TicketScene;
   fade?: TicketSeatChange; slides: Map<number, TicketRailSlide> } | undefined
 
 function ticketSeatChange(scene: TicketScene, picked: string | undefined, prior: NonNullable<typeof ticketRails>, at: number) {
-  if (!scene.parts.some(part => part.id.startsWith('fold-car:')) || scene.lanes.length !== prior.scene.lanes.length ||
+  if (!scene.lanes.some(lane => lane.chips.some(chip => chip.tiny)) || scene.lanes.length !== prior.scene.lanes.length ||
     scene.lanes.some((lane, i) => lane.id !== prior.scene.lanes[i].id || lane.top !== prior.scene.lanes[i].top || lane.height !== prior.scene.lanes[i].height)) return
   const active = prior.fade && at < prior.fade.at + motionTimes.fade ? prior.fade : undefined
   if (picked === prior.picked) return active
@@ -1021,9 +1021,9 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
         const pressed = band && carLane?.cars.find(c => c.id === selected)
         const cardTarget = showCard && pressed && carLane ? { car:pressed, cars:carLane.cars, shift, railOffset,
           folded:!!scene.folded, labelLanes:scene.lanes.filter(row => lane === undefined || row.index === lane) } : undefined
-        // T400: a folded pick keeps its place; its card points at the count it was listed from, else at its small car or its waiting count.
+        // T400: a folded pick keeps its place; its card points at the count it was listed from, else at the one that hides it.
         const anchorPart = showCard && band && !pressed && !scene.folded && selected !== undefined ? local.parts.find(part => part.id === anchor) ??
-          local.parts.find(part => (part.id.startsWith('fold-car:') || part.id.startsWith('more:')) && part.data?.ticket === selected) : undefined
+          local.parts.find(part => part.id.startsWith('more:') && foldedTicketsFor(of, local, part.id).some(t => t.id === selected)) : undefined
         const anchorLane = anchorPart && scene.lanes.find(row => row.index === band!.lane && ticketLanePartId(row.id) === anchorPart.parent)
         const cardAnchor = anchorPart && anchorLane ? { box:anchorPart.box, lane:anchorLane, shift:slice ? anchorLane.top-slice.band.top : 0 } : undefined
         const ends = band && carLane ? carLane.cars.flatMap(c => scene.folded ?
@@ -1033,14 +1033,6 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
         let hoverScene = buttonScene ?? (movingFold ? local : slice ?? scene)
         // Full always uses Buttons. Small keeps the hint for counts whose list cannot fit (P45).
         if (!folded) hoverScene = { ...hoverScene, parts:hoverScene.parts.filter(part => !part.id.startsWith('more:')) }
-        if (hoverScene.parts.some(part => part.id.startsWith('more:') && part.data?.siding === true)) {
-          hoverScene = { ...hoverScene, parts: hoverScene.parts.map(part => {
-            const ticket = part.data?.ticket
-            if (!part.id.startsWith('more:') || part.data?.siding !== true || typeof ticket !== 'string') return part
-            const spot = sidingCountSpot(ticket, part.id, part.box, cell, hoverScene.width)
-            return { ...part, box: carSpotBox(spot, cell) }
-          }) }
-        }
         return { source, width:slot, height, top, inset, scene:local, hover:hoverOf(ticketsTab, hoverScene,height),
           alt:lane === undefined ? alt : scene.lanes.find(l => l.index === lane)!.name, bands, selectedBand, cardTarget, cardAnchor, foot }
       })
@@ -1060,7 +1052,7 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
         const target = painted.pictures.find(p => p.cardTarget || p.cardAnchor)
         const local = view && target && { offset: view.offset - target.top / cell.height, rows: view.rows }
         const plan = target && planTicketCard(target, facts, controls, cell, local, note)
-        if (plan && target?.scene.parts.some(part => part.id.startsWith('fold-car:'))) {
+        if (plan && target?.scene.parts.some(part => part.kind === 'label' && part.data?.tiny)) {
           target.scene = { ...target.scene, buttonCover: plan.frame }
         }
         if (!plan) {

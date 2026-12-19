@@ -116,6 +116,7 @@ let snapSaid: { text: string; until: number } | undefined
 export const CAMERA_PART = 'camera'
 
 import { hiddenMisses, show } from '../src/party.ts'
+import { rowText } from '../src/short-line.ts'
 function endParty($: EngineInterface, clock: ReturnType<typeof recurringTimer>): void {
   partyStop(); clock.stop()
   try { $.ui.invalidate('ui.render') } catch {}
@@ -148,6 +149,18 @@ function pictureYardAt($: EngineInterface, yard: Yard, now: number, read: typeof
   const next = current.roster?.nextCodexAt
   if (next !== undefined && next > now) wake($, next)
   return current
+}
+
+/**
+ * T540: a prompt Oh My Clawd sent shows as one short line in the chat row. Only the row's drawing changes; the stored
+ * message and what the model reads do not. Anything unrecognised, and every row that is not ours, is drawn as it came.
+ */
+export function registerShortRow(on: Parameters<Register>[0]) {
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    let text: string | undefined
+    try { text = rowText(e.props, e.surface) } catch {}
+    return next(text === undefined ? e : { ...e, props: { ...e.props, text } })
+  })
 }
 
 // An externally driven band supplies its own clock and calls redraw explicitly.
@@ -937,6 +950,8 @@ export const register: Register = (on, options) => {
     }
   })
 
+  registerShortRow(on)
+
   registerBand(on,pixelsPerColumn,moves,undefined,visibility.passes,() => compactsInFlight > 0)
 }
 
@@ -1723,7 +1738,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       detailRows, cell, pane, protectedPills) : undefined
     const detailsOverlay = pressedCar.details && detailRows && pillIndex >= 0 ? placeTicketOverlay(layers[pillIndex], stages[pillIndex].card!,
       detailRows, cell, pane, protectedPills) : sheetOverlay
-    // Small keeps its direct waiting press. Check the fit of a plain count before putting a Button over its hint.
+    // T538: every count opens its list, on Small too. There, check that the list fits before putting a Button over the count's hint.
     const listFor = (layer: TicketPicture, spot: TicketSpot) => {
       const hits = layer.scene.buttonScene ?? layer.scene
       const open = spot.key === pressedCar.list
@@ -1734,7 +1749,11 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       }
       const anchor = carSpotBox(spot, cell)
       anchor.y += layer.top
-      if (anchor.y < pane.y || anchor.y + anchor.h > pane.y + pane.h) return undefined
+      // A pane scrolled over a tiny car's edge still shows its list; with less than a row of the count in view there is none.
+      const visibleTop = Math.max(anchor.y, pane.y), visibleEnd = Math.min(anchor.y + anchor.h, pane.y + pane.h)
+      if (visibleEnd - visibleTop < cell.height) return undefined
+      anchor.y = visibleTop
+      anchor.h = visibleEnd - visibleTop
       const buttonOverhang = Math.max(0, UNSEEN.base + UNSEEN.perSpace - cell.width)
       const obstacles = [{ x: 0, y: 0, w: slot, h: paneRowPx },
         ...protectedPills.map(box => ({ ...box, w: box.w + buttonOverhang })), ...(tallPlan ? [tallPlan.frame] : [])]
@@ -1756,12 +1775,12 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       if (folded && !placed?.rows.some(row => row.ticket !== undefined)) return undefined
       return placed && { ...placed, lane: ticketLaneIndex(yard, list[0]!) }
     }
-    // A clipped count keeps its open list until it returns. A missing count or Small waiting count closes it.
+    // A clipped count keeps its open list until it returns. A missing count closes it.
     const listOverlay = pressedCar.list === undefined || !listBoard ? undefined : (() => {
       for (const layer of layers) {
         const hits = layer.scene.buttonScene ?? layer.scene
         const spot = ticketListSpots(hits, cell).find(spot => spot.key === pressedCar.list)
-        if (spot && (!folded || spot.ticket === undefined)) return listFor(layer, spot)
+        if (spot) return listFor(layer, spot)
       }
       pressedCar.closeList()
     })()
@@ -1772,7 +1791,6 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const presses = (picture: TicketPicture, hover: string, covered?: string[]) => {
       const openList = !listBoard ? undefined : (key: string, spot: TicketSpot) => {
         if (!folded) return toggleList(key)
-        if (spot.ticket !== undefined) return undefined
         const fits = key === pressedCar.list ? listOverlay : listFor(picture, spot)
         return fits ? toggleList(key) : undefined
       }

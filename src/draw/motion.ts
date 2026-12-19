@@ -54,7 +54,8 @@ export type Motion = {
   laneShifts: Map<string, string>
   laneHeights: Map<string, string>
   releasingPair?: boolean
-  stackFade?: string
+  /** T538: a count whose cell went fades out where it stood. */
+  countFade?: string
 }
 
 export { motionTimes }
@@ -289,7 +290,7 @@ export function motion(scene: MotionScene, clock: Clock, actionAllowance = Infin
   const fade = (at: number, dur: number, from: number, to: number) => at === 0 && dur === t.fade
     ? plainFade(elapsed, from, to) : el('animate', { attributeName: 'opacity', ...once(at, dur, [from, to]) })
   const xy = (dx: number, dy: number) => `${f(dx)} ${f(dy)}`
-  if ((c.departures.size || c.headShifts.length) && under(0,t.fade)) out.stackFade = fade(0,t.fade,1,0)
+  if ((c.departures.size || c.headShifts.length) && under(0,t.fade)) out.countFade = fade(0,t.fade,1,0)
   if (under(c.rollAt,c.headDuration)) for (const { stage, dx } of c.headShifts) {
     put(out.inside,'stage:'+stage,c.headDuration === t.roll ? slide(c.rollAt,xy(dx,0),'0 0') : tidy(c.rollAt,xy(dx,0)))
   }
@@ -468,7 +469,7 @@ function changeOf(scene: MotionScene, before: MotionScene) {
     } else if ((movers(part) || part.kind === 'line' && part.data?.tag === 'g') && !old) {
       fresh.push(part)
       if (shiftOf(part) !== 0) tidies.push({ part, dx: 0, dy: 0, shift: shiftOf(part) })
-    } else if (old && (part.kind === 'lane' || part.data?.lane !== undefined || part.id.startsWith('more:'))) {
+    } else if (old && (part.kind === 'lane' || part.data?.lane !== undefined || part.id.startsWith('more:') && part.data?.tiny === old.data?.tiny)) {
       // A lane's band, its name, its Live ring and its "+k more" move together with the lane (the band changes height too).
       const from = anchor(old, was.kids), to = anchor(part, is.kids), dy = from.y - to.y
       if (Math.abs(dy) >= 0.5) tidies.push({ part, dx: 0, dy: 0, shift: dy })

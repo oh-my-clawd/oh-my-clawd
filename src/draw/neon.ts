@@ -22,7 +22,7 @@ export type TicketDrawing = Scene & { native: Scene; left: number; pitch: number
   headers: TicketScene['headers'];
   legend?: {x:number; name:string; index:number}[]; columns?: {x:number; w:number}[]; clashes?: readonly {a:string;b:string}[]; lanes: {
   id: string; index: number; top: number; height: number; railOffset?: number; name: string; counts: number[];
-  chips: { x: number; y: number; w?: number; text: string; state?: 'stop' | 'wait' }[];
+  chips: TicketScene['lanes'][number]['chips'];
   cars: (NeonCar & { state: NeonState; trailWorking?: boolean; partId: string; titleText: string; signalId?: string; signalTitle?: string;
     selected: boolean; answered: boolean; held: boolean; unsure: string; stopAt?: number;
     feetX: number; rider?: FleetCar['rider']; next?: FleetCar['next'] })[]
@@ -247,7 +247,7 @@ export function neonWriter(glow: Glow, sharePosePaths = false) {
     const tag = letters?.tag ?? job.id
     // A dashed idea outline runs through the number: give it a backing in the lane's colour.
     const label = (part: 'number' | 'title' | 'lead') => job.cardLabels ? `data-card-label="${esc(job.id)}:${part}" ` : ''
-    const { glyphRatio, padX, top, extraHeight } = R.idBacking
+    const { padX, top, extraHeight } = R.idBacking, glyphRatio = letters?.glyphRatio ?? R.idBacking.glyphRatio
     const size = letters?.size ?? R.idSize
     const backing = idea && tag ? `<rect ${label('number')}x="${runnerN(R.idRight - tag.length * size * glyphRatio - padX)}" y="${runnerN(R.idBase - size + top)}" width="${runnerN(tag.length * size * glyphRatio + 2 * padX)}" height="${runnerN(size + extraHeight)}" rx="2" fill="${colors.band}"/>` : ''
     const id = backing + (tag ? `<text ${label('number')}x="${R.idRight}" y="${R.idBase}" text-anchor="end" font-family="${GIT}" font-size="${size}" font-weight="600" fill="${lane}"${idea ? ' fill-opacity=".8"' : ''}>${esc(tag)}</text>` : '')

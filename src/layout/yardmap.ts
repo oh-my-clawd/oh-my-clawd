@@ -10,7 +10,7 @@ import { menuOf, pillColumns } from '../answering.ts'
 import { orderedOpenWaits, signalTitle } from '../signals.ts'
 import { crossesBox, mergeMark, mergeSignalBox, plateauStart, type MapTrack, type Point } from '../yard-track.ts'
 import { critterAction, critterArt, sceneBuilder } from './scene.ts'
-import { fitLabel, neonLettering, neonTitle, roofTagWidth, textAdvance, textWidth } from './text-width.ts'
+import { fitLabel, monoScale, neonLettering, neonTitle, roofTagWidth, textAdvance, textWidth } from './text-width.ts'
 
 type Verdict = keyof typeof w.verdict
 export { crossesBox, type MapTrack } from '../yard-track.ts'
@@ -60,8 +60,10 @@ const carsTooClose = (a: Box, b: Box) => overlaps({ ...a, x: a.x - g.carClearanc
 /** The trunk name shares its position and type with the title clearance pass. */
 function trunkLabel(name: string, mid: number): MapLabel {
   const t = g.trunk, room = g.mainStart - t.roomInset
-  const size = Math.max(t.minSize, Math.min(t.maxSize, Math.floor(room / (name.length * t.advance) * 2) / 2))
-  const most = Math.floor(room / (size * t.advance))
+  // T537: the trunk's letter is the git face's advance (Menlo's on a Mac) where that is wider than `advance`.
+  const advance = Math.max(t.advance, textAdvance('0', 'git', 400, 1))
+  const size = Math.max(t.minSize, Math.min(t.maxSize, Math.floor(room / (name.length * advance) * 2) / 2))
+  const most = Math.floor(room / (size * advance))
   return { text: name.length > most ? name.slice(0, most - 1) + ellipsis : name, x: t.x, y: mid + t.ascent, size, weight: 400, room }
 }
 
@@ -757,7 +759,8 @@ export function sideYardMap(yard: Yard, width: number, room?: number, before?: Y
       ({ text: fitLabel(text, textRoom, size, weight), x: textX, y: y - up, size, weight, room: textRoom })
     const { branch, ticket, actor } = row, verdict = siding.verdict
     // shortcut: the git face is taken as factsAdvance of its size a letter; measure it if the line is ever fitted to the pixel.
-    const fits = (line: string) => line.length * s.factsSize * s.factsAdvance <= textRoom
+    // T537: on a Mac the git face (Menlo) is wider by monoScale().
+    const fits = (line: string) => line.length * s.factsSize * s.factsAdvance * monoScale() <= textRoom
     const counts = s.facts(branch.ahead, branch.behind)
     const combinedWord = fits(counts + w.key[verdict]) ? w.key[verdict] : fits(counts + w.shortKey[verdict]) ? w.shortKey[verdict] : ''
     const word = combinedWord || (verdict === 'clash' ? w.shortKey.clash : '')

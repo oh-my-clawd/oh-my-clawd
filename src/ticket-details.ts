@@ -2,7 +2,7 @@ import { carSpots, CELL, outcomeRows, pillColumns, rowsOf, type Cell } from './a
 import { sourceBudget, ticketCardArt } from './draw/index.ts'
 import { escapeNeon } from './draw/neon.ts'
 import { fitPackedFacts, labelFactsControls, ownTitleRow, placeFactsSheet, type FactsControl } from './facts-row.ts'
-import { graphemes, textAdvance, textWidth } from './layout/text-width.ts'
+import { graphemes, monoScale, textAdvance, textWidth } from './layout/text-width.ts'
 import { carFacts, TICKET_GRID_MIN, type FleetCar, type FleetLane, type TicketScene } from './layout/tickets.ts'
 import { raceSignalPose, ticketLanePartId } from './ticket-geometry.ts'
 import { age, ageAgo, captionLimits, decisionCard, ellipsis, overflowCount, overlayPaddingPx, raceCar, tallCard, ticket as ticketWords, ticketBand, ticketCard, ticketFacts, ticketFold, ticketLane, ticketName, ticketReplay, ticketSignal, ticketTab } from './words.ts'
@@ -458,7 +458,7 @@ function numberBox(car: FleetCar, shift: number): Box | undefined {
   if (!lettering?.tag || !race) return undefined
   const { tag, size } = lettering
   const { glyphRatio, padX, top, extraHeight } = raceCar.idBacking
-  const backingWidth = car.state === 'idea' ? tag.length * size * glyphRatio : 0
+  const backingWidth = car.state === 'idea' ? tag.length * size * glyphRatio * monoScale() : 0
   const width = Math.max(textWidth(tag, 'git', 400, size) * (1 + ticketFacts.boldWidthAllowance), backingWidth)
   const pad = backingWidth ? padX : 0
   const descent = backingWidth ? Math.max(C.numberDescent, top + extraHeight) : C.numberDescent
@@ -500,8 +500,7 @@ export function ticketCardRailOffset(scene: TicketScene, lane: FleetLane, car: F
   })
   const tip = (pressed.tool?.y ?? numberTop(car, 0)) - C.tipClearance - C.minPointer
   const needed = bottom - Math.min(tip, ...obstacles.map(box => box.y))
-  const lastRail = raceCar.rail + Math.floor((lane.height - raceCar.rail) / raceCar.stackStep) * raceCar.stackStep
-  const spare = lane.height - lastRail - ticketLane.sleeperY - ticketLane.sleeperHeight - ticketLane.edgePx / 2
+  const spare = lane.height - raceCar.rail - ticketLane.sleeperY - ticketLane.sleeperHeight - ticketLane.edgePx / 2
   return clamp(Math.ceil(needed), 0, spare)
 }
 
@@ -522,7 +521,15 @@ export function lowerTicketRail(scene: TicketScene, laneId: string, dy: number):
 type CardSpace = Pick<TicketPicture, 'scene' | 'width' | 'height' | 'inset' | 'foot' | 'selectedBand' | 'cardTarget' | 'cardAnchor'>
 export function planTicketCard(picture: CardSpace, facts: TicketDetails, controls: readonly FactsControl[], cell: Cell,
   view?: View, sentNote?: string): TicketCardPlan | undefined {
-  const placeTicketCard = picture.cardTarget ? placeCarCard : placeAnchoredCard
+  // T541: a pick from a count's list whose card finds no place above or beside the count stands over it, before the sheet.
+  return planCard(picture, facts, controls, cell, view, sentNote, false) ??
+    (picture.cardTarget ? undefined : planCard(picture, facts, controls, cell, view, sentNote, true))
+}
+
+function planCard(picture: CardSpace, facts: TicketDetails, controls: readonly FactsControl[], cell: Cell,
+  view: View | undefined, sentNote: string | undefined, over: boolean): TicketCardPlan | undefined {
+  const placeTicketCard: typeof placeCarCard = picture.cardTarget ? placeCarCard :
+    (picture, facts, controls, cell, mode, view, sentNote) => placeAnchoredCard(picture, facts, controls, cell, mode, view, sentNote, over)
   if (facts.question === undefined) return placeTicketCard(picture, facts, controls, cell, true, view, sentNote) ??
     placeTicketCard(picture, facts, controls, cell, 'short', view)
   const inline = placeTicketCard(picture, facts, controls, cell, 'answers', view, sentNote)
@@ -575,7 +582,7 @@ function pillWordFit(facts: TicketDetails, lane: number, cell: number, mode: Exc
 
 /** A card on the row above its anchor, inside the lane, with its pointer on the anchor's middle. */
 function placeAnchoredCard(picture: CardSpace, facts: TicketDetails, controls: readonly FactsControl[], cell: Cell,
-  mode: Exclude<CardFacts, false>, view?: View, sentNote?: string): TicketCardPlan | undefined {
+  mode: Exclude<CardFacts, false>, view?: View, sentNote?: string, over = false): TicketCardPlan | undefined {
   const target = picture.cardAnchor, band = picture.selectedBand
   if (!target || !band || !controls.length) return undefined
   const { box: anchor, lane, shift } = target
@@ -590,12 +597,77 @@ function placeAnchoredCard(picture: CardSpace, facts: TicketDetails, controls: r
   const { nameX, nameY, nameSize } = ticketLane
   const name = { x: nameX, y: lane.top - shift + nameY - nameSize, w: textWidth(lane.name, 'words', 600, nameSize), h: nameSize + C.titleEnd }
   const counts = picture.scene.parts.filter(part => part.id.startsWith('more:')).map(part => part.box)
-  const kept = [name, ...counts, ...lane.cars.flatMap(car => paintBoxes(picture.scene, car, shift, false).boxes)]
-  const clear = [...kept, ...lane.cars.flatMap(car => [titleBox(car, shift), numberBox(car, shift)]),
-    ...picture.scene.parts.filter(part => part.id.startsWith('fold-car:')).map(part => part.box),
-  ].filter(box => box !== undefined)
-  // Nothing moves for a folded pick, so when no row clears the lettering the card may cover titles and small cars (their presses step aside).
-  return anchoredRow(clear) ?? anchoredRow(kept)
+  const painted = lane.cars.map(car => paintBoxes(picture.scene, car, shift, false).boxes)
+  const lettered = lane.cars.map(car => [titleBox(car, shift), numberBox(car, shift)].filter(box => box !== undefined))
+  const kept = [name, ...counts, ...painted.flat()]
+  const clear = [...kept, ...lettered.flat()]
+  // Nothing moves for a folded pick, so when no row clears the lettering the card may cover titles.
+  // A pill near the top of its lane has no row above it: the card then stands beside it, with no pointer.
+  if (over) {
+    // T541: a count dropped under its car's nose has that car over it; last of all, the card may stand on that car.
+    const under = new Set(lane.cars.flatMap((car, i) => car.x < rightOf(anchor) && car.x + car.w > anchor.x ? [...painted[i]!, ...lettered[i]!] : []))
+    const off = (boxes: readonly Box[]) => boxes.filter(box => !under.has(box))
+    return overRow(clear) ?? overRow(kept) ?? (under.size ? overRow(off(clear)) ?? overRow(off(kept)) : undefined)
+  }
+  return anchoredRow(clear) ?? anchoredRow(kept) ?? besideRow(clear) ?? besideRow(kept)
+
+  // T541: the nearest row above the count whose strip around the count's middle holds the card, with no pointer.
+  // The frame is lifted by its padding, so it ends on its own row and leaves the count's presses whole.
+  function overRow(obstacles: readonly Box[]): TicketCardPlan | undefined {
+    const tipX = anchor.x + anchor.w / 2, rise = C.padY
+    for (let row = Math.floor((anchor.y - halfStroke) / dy) - 1; row >= Math.max(0, firstVisible); row--) {
+      const y = row * dy - C.padY, bottom = (row + 1) * dy + C.padY
+      if (y - rise < rowFloor) return undefined
+      if (bottom > rowCeiling || row + 1 > lastVisible) continue
+      let start = left, end = right, blocked = false
+      for (const box of obstacles) {
+        if (box === anchor || box.y >= bottom - rise + halfStroke || bottomOf(box) <= y - rise - halfStroke) continue
+        if (rightOf(box) + halfStroke <= tipX) start = Math.max(start, rightOf(box) + halfStroke)
+        else if (box.x - halfStroke >= tipX) end = Math.min(end, box.x - halfStroke)
+        else blocked = true
+      }
+      if (blocked) continue
+      const minColumn = Math.ceil(start / dx), contentEnd = Math.floor((end - C.padX) / dx)
+      const usable = contentEnd - minColumn - padding
+      if (placedButtons.width > usable) continue
+      const fitted = fitWords(usable - placedButtons.width - wordsGap, sentNote)
+      if (!fitted) continue
+      const { words, noteColumns } = fitted
+      const noteGap = sentNote ? ticketFacts.columnGap : 0
+      const wordColumns = words.width + noteGap + noteColumns
+      const used = wordColumns + wordsGap + placedButtons.width
+      const column = clamp(Math.floor(anchor.x / dx), minColumn, contentEnd - padding - used)
+      const x = column * dx, endX = (column + padding + used) * dx + C.padX
+      const wordColumn = column + padding, buttonColumn = wordColumn + wordColumns + wordsGap
+      const made = plan({ x, y: y - rise, w: endX - x, h: bottom - y }, row, wordColumn, words, noteColumns, buttonColumn)
+      return { ...made, rise, buttons: made.buttons.map(button => ({ ...button, y: row * dy - Math.min(rise, C.pillAlignment) })) }
+    }
+  }
+
+  function besideRow(obstacles: readonly Box[]): TicketCardPlan | undefined {
+    for (let row = Math.max(0, Math.ceil(Math.max(firstVisible, (rowFloor + C.padY) / dy))); row * dy - C.padY < anchor.y + C.besideGap; row++) {
+      const y = row * dy - C.padY, bottom = (row + 1) * dy + C.padY
+      if (bottom > rowCeiling || row + 1 > lastVisible) return undefined
+      if (bottom < anchor.y - C.besideGap) continue
+      const inRow = obstacles.filter(box => box !== anchor && box.y < bottom + halfStroke && bottomOf(box) > y - halfStroke)
+      const start = rightOf(anchor) + halfStroke, end = anchor.x - halfStroke
+      for (const side of ['right', 'left'] as const) {
+        const from = side === 'right' ? start : Math.max(left, ...inRow.filter(box => box.x < end).map(box => rightOf(box) + halfStroke))
+        const to = side === 'left' ? end : Math.min(right, ...inRow.filter(box => rightOf(box) > start).map(box => box.x - halfStroke))
+        const first = Math.ceil(from / dx), last = Math.floor((to - C.padX) / dx) - padding
+        const fitted = fitWords(last - first - placedButtons.width - wordsGap, sentNote)
+        if (!fitted) continue
+        const { words, noteColumns } = fitted
+        const noteGap = sentNote ? ticketFacts.columnGap : 0
+        const wordColumns = words.width + noteGap + noteColumns
+        const used = wordColumns + wordsGap + placedButtons.width
+        const column = side === 'right' ? first : last - used
+        const x = column * dx, endX = (column + padding + used) * dx + C.padX
+        const wordColumn = column + padding, buttonColumn = wordColumn + wordColumns + wordsGap
+        return plan({ x, y, w: endX - x, h: bottom - y }, row, wordColumn, words, noteColumns, buttonColumn)
+      }
+    }
+  }
 
   function anchoredRow(obstacles: readonly Box[]): TicketCardPlan | undefined {
   const tipX = anchor.x + anchor.w / 2, tipY = anchor.y - C.tipClearance, reach = C.pointer / 2
@@ -630,11 +702,16 @@ function placeAnchoredCard(picture: CardSpace, facts: TicketDetails, controls: r
     const column = clamp(Math.floor(anchor.x / dx), low, high)
     const x = column * dx, endX = (column + padding + used) * dx + C.padX
     const wordColumn = column + padding, buttonColumn = wordColumn + wordColumns + wordsGap
-    return { frame: { x, y, w: endX - x, h: bottom - y, pointer: { x: tipX, h } }, lane: lane.index, titleRow: row, row, column: wordColumn,
-      words, note: sentNote ? { text: sentNote, column: wordColumn + words.width + noteGap, columns: noteColumns } : undefined,
-      buttons: placedButtons.buttons.map(button => ({ ...button, row, column: button.column + buttonColumn, y: row * dy })),
-      down: false, clamped: false, rise: 0 }
+    return plan({ x, y, w: endX - x, h: bottom - y, pointer: { x: tipX, h } }, row, wordColumn, words, noteColumns, buttonColumn)
   }
+  }
+
+  function plan(frame: TicketCardFrame, row: number, column: number, words: TicketCardPlan['words'], noteColumns: number, buttonColumn: number): TicketCardPlan {
+    const noteGap = sentNote ? ticketFacts.columnGap : 0
+    return { frame, lane: lane.index, titleRow: row, row, column,
+      words, note: sentNote ? { text: sentNote, column: column + words.width + noteGap, columns: noteColumns } : undefined,
+      buttons: placedButtons.buttons.map(button => ({ ...button, row, column: button.column + buttonColumn, y: row * dy })),
+      down: !frame.pointer, clamped: false, rise: 0 }
   }
 }
 
@@ -673,8 +750,8 @@ function placeCarCard(picture: CardSpace, facts: TicketDetails, controls: readon
   const foldBottom = (C.compactPillRow + 1) * dy
   const nearbyPaint = target.labelLanes.flatMap(lane => lane.cars.map(other =>
     other === car ? paint : paintBoxes(picture.scene, other, shift, false)))
-  const siding = picture.scene.parts.filter(part => part.id.startsWith('fold-car:')).map(part => part.box)
-  const nearby = [...nearbyPaint.flatMap(({ boxes }) => boxes), ...siding]
+  const tiny = picture.scene.parts.filter(part => part.kind === 'label' && part.data?.tiny).map(part => part.box)
+  const nearby = [...nearbyPaint.flatMap(({ boxes }) => boxes), ...tiny]
   const neighbours = cars.filter(other => other !== car)
   const titles = neighbours.map(other => titleBox(other, shift)).filter(box => box !== undefined)
   const numbers = neighbours.map(other => numberBox(other, shift)).filter(box => box !== undefined)
@@ -756,7 +833,7 @@ function placeCarCard(picture: CardSpace, facts: TicketDetails, controls: readon
   if (clear) return clear
 
   // A tool mark, number or title can be hidden whole when a card uses its space.
-  const bodyObstacles = [...nearbyPaint.flatMap(({ boxes, tool }) => boxes.filter(box => box !== tool)), ...siding]
+  const bodyObstacles = [...nearbyPaint.flatMap(({ boxes, tool }) => boxes.filter(box => box !== tool)), ...tiny]
   function inGaps(row: number) {
     const y = row * dy - C.padY, bottom = (row + 1) * dy + C.padY
     const blockers = bodyObstacles.filter(box => box.y < bottom + halfStroke && bottomOf(box) > y - halfStroke)
@@ -876,6 +953,7 @@ function hideCoveredLabels(picture: CardPaint, frame: TicketCardFrame) {
         w: textWidth(lane.name, 'words', 600, size), h: size + C.titleEnd })) hidden.add('lane:' + lane.index)
     }
     for (const [index, chip] of lane.chips.entries()) {
+      if (chip.tiny) continue
       const w = textWidth(chip.text, 'words', 400, raceCar.chipSize)
       if (covers({ x: chip.x - w, y: chip.y - target.shift - raceCar.chipSize,
         w, h: raceCar.chipSize + C.titleEnd })) hidden.add(`chip:${lane.index}:${index}`)

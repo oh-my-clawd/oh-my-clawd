@@ -402,8 +402,11 @@ export type FleetCar = {
   rider?: { id: string; worker: NonNullable<TicketWorkers['rider']>; replay?: TicketWorkers['replay']; askSince?: number; director?: true }
   selected: boolean; answered: boolean; unsure: string; held: boolean; lastSeen?: string; stopAt?: number
 }
+/** The count of the tickets a cell has no seat for. Its right end is `x`. As words its baseline is `y`; as T538's tiny car (`tiny`) its rail is `y`. */
+export type TicketChip = { id: string; x: number; y: number; w: number; text: string; state?: 'stop' | 'wait'; below?: true
+  tiny?: { lane: number; pill: number; rider?: FleetCar['rider'] } }
 export type FleetLane = { id: string; name: string; index: number; top: number; height: number; railOffset?: number;
-  cars: FleetCar[]; counts: number[]; chips: { x: number; y: number; text: string; state?: 'stop' | 'wait' }[] }
+  cars: FleetCar[]; counts: number[]; chips: TicketChip[] }
 type TicketHeader = { stage: TicketStage; label: string; total: string; x: number; y?: number }
 export type TicketWelcomeCopy = { title: string[]; detail: string[]; command?: { prefix: string; value: string; ownLine: boolean } }
 export type TicketWelcomeLayout = { carX: number; carScale: number; textX: number; copy: TicketWelcomeCopy }
@@ -513,7 +516,9 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
   }
   const starts = widths.map((_,col) => fixedBoard ? left+col*pitch : left+widths.slice(0,col).reduce((n,v) => n+v,0))
   const columns = widths.map((w,col) => ({ x:starts[col], w }))
-  const S = w.ticketSiding
+  // T538: the side pane's stations always hold the pair, and their counts stay words.
+  const isSide = stageWidth !== undefined
+  const seatOrder = [...shown]
   // T400: a picked folded ticket keeps its place; it no longer borrows a full seat.
   const poseYard = { ...yard, tickets:{ ...yard.tickets,list:all.filter(t => shown.has(t.id)) } }
   const native = ticketGrid(poseYard,width,now,selected,room) as Scene
@@ -529,7 +534,6 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
   const signals = new Set<string>()
   let top = folded ? w.ticketFold.laneTop : w.ticketLane.top
   const rail = folded ? w.ticketFold.rail : raceCar.rail
-  const smallPair = 2*S.width+S.gap
   for (const row of folded ? [{id:'',name:'',index:0}] : active) {
     const cells = folded ? stageCells : stageCells.map(cell => cell.filter(t => laneOf(t,known) === row.id))
     const lane: FleetLane = { ...row, name:fit(row.name,left-48,12.5,600), top, height:folded ? 96 : raceCar.laneHeight, cars:[], counts:cells.map(cell => cell.length), chips:[] }
@@ -538,60 +542,38 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
       if (!wanted.length) continue
       const chipWidth = (n: number) => Math.ceil(textAdvance(w.overflowCount(n),'words',400,raceCar.chipSize))+raceCar.chipGap
       const column = starts[col], cellW = widths[col]
-      const R = raceCar, fitWidth = cellW-2*R.inset
-      const hiddenRoom = cell.length > wanted.length ? chipWidth(cell.length-wanted.length) : 0
-      const pairInsets = R.inset+Math.max(hiddenRoom,R.inset)
-      const minPairWidth = R.length*(folded ? R.foldPairScale : R.minScale)
-      const siding = fullBoard && hiddenRoom > 0 && cellW >= S.cellMin
-      // Compact has one rail. If two cars cannot fit, the second joins the count chip.
-      const tickets = folded && cellW-pairInsets < 2*minPairWidth ? wanted.slice(0,1) : wanted
-      const paired = tickets.length > 1
-      // The even pitch and original count chip decide the rail count before the siding is laid out.
-      const stacked = !folded && paired && pitch-pairInsets < 2*minPairWidth
-      if (stacked) lane.height = R.laneHeight+R.stackStep
-      const sideBySide = paired && !stacked
-      const oneSmall = sideBySide && cellW-R.inset-R.chipGap-smallPair < 2*minPairWidth
-      const sidingWidth = oneSmall ? S.width : smallPair
+      const R = raceCar, T = w.tinyCar, tinyRoom = T.width+R.chipGap
       const minWidth = folded ? R.foldMin : R.length*R.minScale
-      // Test the full trackside reservation against the cell's car room with the chip below.
-      // A side-by-side pair always needs the nose, while each stacked row fits like a lone car.
-      const reserve = !sideBySide && fitWidth >= minWidth+R.signalReserve ? R.signalReserve : 0
-      const signalOnNose = reserve === 0
+      const minPairWidth = R.length*(folded ? R.foldPairScale : R.minScale)
+      // T538: one rail. Both cars where the cell holds them, with the tiny car beside them for the rest; else the first seat alone.
+      const paired = wanted.length > 1 && cellW >= 2*minPairWidth+2*R.chipGap+(cell.length > wanted.length ? tinyRoom : 0)
+      const tickets = paired ? wanted : [wanted.reduce((first,t) => seatOrder.indexOf(t.id) < seatOrder.indexOf(first.id) ? t : first)]
       const hidden = cell.filter(t => !tickets.includes(t))
-      const sidingTickets = siding ? hidden.slice().sort((a,b) => riderPriority(b) - riderPriority(a) ||
-        b.stageSince-a.stageSince || Number(a.id.slice(1)) - Number(b.id.slice(1))).slice(0,stacked ? 4 : oneSmall ? 1 : 2) : []
-      const counted = hidden.filter(t => !sidingTickets.includes(t))
-      const chipRoom = counted.length ? chipWidth(counted.length) : 0
-      // Keep the count off the car row when its room would leave the cars too narrow.
-      const chipFit = sideBySide ? 2*minPairWidth : (folded ? minWidth : R.length)+reserve
-      const chipBelow = !siding && chipRoom > 0 && cellW-R.inset-Math.max(chipRoom,R.inset) < chipFit
-      const chipX = column+cellW-R.chipGap, chipY = top+rail+(chipBelow ? R.chipDrop : -(siding ? S.chipLift : R.chipLift))
-      const edge = siding ? sidingWidth+R.chipGap : chipBelow ? R.inset : Math.max(chipRoom,R.inset)
-      const cellRoom = cellW-R.inset-edge
-      const slotW = sideBySide ? Math.max(minPairWidth,Math.floor(cellRoom/2)) : cellRoom
-      // The 223 px threshold rounds the smallest full car to whole pixels.
-      const carRoom = siding ? Math.max(minWidth,slotW-reserve) : slotW-reserve
+      // A cell too narrow for a car and the tiny car keeps the count as words.
+      const tiny = !isSide && hidden.length > 0 && cellW-R.inset-tinyRoom >= minWidth
+      const chipRoom = hidden.length && !tiny ? chipWidth(hidden.length) : 0
+      // The signal stands beside a lone car where the cell has the room, the tiny car counted; else it sits on the nose, as in a pair.
+      const reserve = !paired && cellW-R.inset-(tiny ? tinyRoom : R.inset) >= minWidth+R.signalReserve ? R.signalReserve : 0
+      const signalOnNose = reserve === 0
+      // Keep the words off the car row when their room would leave the cars too narrow.
+      const chipFit = paired ? 2*minPairWidth : (folded ? minWidth : R.length)+reserve
+      const chipBelow = chipRoom > 0 && cellW-R.inset-Math.max(chipRoom,R.inset) < chipFit
+      const chipX = column+cellW-R.chipGap
+      const inset = paired && !isSide ? R.chipGap : R.inset
+      const edge = tiny ? tinyRoom+(paired ? R.chipGap : 0) : chipBelow ? R.inset : Math.max(chipRoom,inset)
+      const cellRoom = cellW-inset-edge
+      const slotW = paired ? Math.max(minPairWidth,Math.floor(cellRoom/2)) : cellRoom
+      const carRoom = slotW-reserve
       // T216: try borrowing width from empty stages before falling back to the list.
-      if (!sideBySide && carRoom < minWidth) return reflow || fixedBoard ? ticketLines(yard) : neonTicketGrid(yard,width,now,selected,room,folded,true,stageWidth)
+      if (!paired && carRoom < minWidth) return reflow || fixedBoard ? ticketLines(yard) : neonTicketGrid(yard,width,now,selected,room,folded,true,stageWidth)
       const scale = Math.min(1,carRoom/R.length), wCar = R.length*scale
-      const spare = slotW-reserve-wCar
-      const oldEdge = cellW-R.inset-Math.max(hiddenRoom,R.inset) < chipFit ? R.inset : Math.max(hiddenRoom,R.inset)
-      const oldCellRoom = cellW-R.inset-oldEdge
-      const oldSlotW = sideBySide ? Math.floor(oldCellRoom/2) : oldCellRoom
+      const spare = carRoom-wCar
       const roofInk = tickets.map(t => !!onRoof(t) || marks.get(t.id)?.tool !== undefined)
       const parent = folded ? undefined : ticketLanePartId(row.id)
-      for (const [i,t] of sidingTickets.entries()) {
-        const x = chipX-sidingWidth+(i%2)*(S.width+S.gap), y = top+rail+Math.floor(i/2)*R.stackStep
-        parts.push({ id:`fold-car:${partId(t.id)}`, parent, kind:'label', state:waitColor(priority.get(t.id)!),
-          box:{ x, y:y-S.height, w:S.width, h:S.height }, data:{ ticket:t.id } })
-      }
       for (const [i,t] of tickets.entries()) {
-        const slotX = column+R.inset+(sideBySide ? i*slotW : 0)
-        // Shift the old seat left as far as the new slot allows.
-        const oldInset = (oldSlotW-reserve-Math.min(R.length,oldSlotW-reserve))/2
-        const carShift = oldInset+(sideBySide ? i*(oldSlotW-slotW) : 0)-S.carShift
-        const x = slotX+(siding ? Math.max(0,Math.min(spare,carShift)) : spare/2)
-        const y = top+rail+(stacked ? i*R.stackStep : 0)
+        const slotX = column+inset+i*slotW
+        const x = slotX+(tiny ? Math.max(0,spare/2-T.carShift) : spare/2)
+        const y = top+rail
         const id = partId(t.id), carId = 'car:'+id
         const worker = onRoof(t)
         const mark = marks.get(t.id)
@@ -603,7 +585,7 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
         if (signal) signals.add(signal.id)
         const carLane = folded ? rows[ticketLaneIndex(yard, t)]! : row
         const feetX = x+raceFeet(scale)
-        const raised = (stacked ? [roofInk[i]] : roofInk).some(Boolean)
+        const raised = roofInk.some(Boolean)
         const facts = carFacts(t,now,wait)
         const signalTitle = signal && (wait ? w.press.signal(signal.title) : signal.title)
         const tooltip = (text: string | undefined) => text && text.length > w.ticketHover.signalTitle ? w.clip(text,w.ticketHover.signalTitle) : text
@@ -623,7 +605,7 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
         const data = { tag:'g', lane:ticketLanePartId(carLane.id), stage:col, paired, since:t.stageSince, home:left+8, trail:car.state === 'work' && car.trailWorking,
           ...(peers && peers.length ? { releasePeers:peers.map(other => 'car:'+partId(other.id)).join(' ') } : {}) }
         parts.push({ id:carId, kind:'train', box, state:car.state, title:car.titleText, data },
-          { id:'nameplate:'+carId, parent:carId, kind:'nameplate', box, data:{ tag:'rect', ...(siding ? {siding} : {}) } })
+          { id:'nameplate:'+carId, parent:carId, kind:'nameplate', box, data:{ tag:'rect', ...(tiny ? {tiny} : {}) } })
         if (car.signalId) {
           const box = raceSignalBox(x,y,scale,signalOnNose)
           parts.push({ id:car.signalId, parent:carId, kind:'signal', box, title:signalTitle, state:car.answered ? 'answered' : car.state, data })
@@ -645,21 +627,26 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
           ...(family === undefined || scale < R.tileMinScale ? {} : { tool:{ family, running:worker?.actor.doing !== undefined } }) }
         const nose = signalOnNose ? raceSignalPose(true) : undefined
         const titleLimit = nose ? x-slotX+(nose.x-nose.headReach)*scale-w.ticketSignal.titleClearance : Infinity
-        const chipLimit = chipRoom > 0 && titleY !== undefined && Math.abs(y+titleY-chipY) < R.chipSize
-          ? chipX-chipRoom-slotX : Infinity
-        car.lettering = raceLettering(w.shortTicketTitle(t.title),t.id,slotW,Math.min(titleLimit,chipLimit))
+        car.lettering = raceLettering(w.shortTicketTitle(t.title),t.id,slotW,titleLimit)
         if (mark?.tool !== undefined && Object.hasOwn(w.raisedTools, mark.tool)) car.leadMark = leadMark(mark.tool,car.lettering)
         lane.cars.push(car)
       }
-      if (counted.length) {
-        const waiting = counted.reduce((first, ticket) => priority.get(ticket.id)! < priority.get(first.id)! ? ticket : first)
-        const state = waitColor(priority.get(waiting.id)!)
-        const chip = { x:chipX, y:chipY, w:chipRoom-R.chipGap, text:w.overflowCount(counted.length), ...(state ? { state } : {}) }
+      if (hidden.length) {
+        const urgent = hidden.reduce((first, ticket) => priority.get(ticket.id)! < priority.get(first.id)! ? ticket : first)
+        const state = waitColor(priority.get(urgent.id)!)
+        const rider = hidden.find(t => hasHelperRider(roofWorkers(t)))?.workers?.rider
+        const id = folded ? `more:${col}` : `more:${partId(row.id)}:${col}`
+        const chip: TicketChip = { id, x:chipX, ...(tiny
+          ? { y:top+rail, w:T.width, text:w.tinyCount(hidden.length), tiny:{ lane:folded ? ticketLaneIndex(yard,urgent) : row.index,
+            pill:Math.max(T.pillMin,Math.ceil(textAdvance(w.tinyCount(hidden.length),'words',T.countWeight,T.countSize))+2*T.pillPad),
+            ...(rider ? { rider:{ id:'critter:'+id, worker:rider } } : {}) } }
+          : { y:top+rail+(chipBelow ? R.chipDrop : -R.chipLift), w:chipRoom-R.chipGap, text:w.overflowCount(hidden.length), ...(chipBelow ? { below:true as const } : {}) }), ...(state ? { state } : {}) }
         lane.chips.push(chip)
-        parts.push({ id:folded ? `more:${col}` : `more:${partId(row.id)}:${col}`, parent, kind:'label',
-          box:{ x:chip.x-chipRoom+R.chipGap, y:chip.y-R.chipHitRise, w:chipRoom-R.chipGap, h:R.chipHitHeight },
-          title:w.ticketTab.moreTitle(counted.map(t => w.ticketName(t))),
-          data:state ? { ticket:waiting.id, ...(siding ? { siding, chip:lane.chips.length-1 } : {}) } : undefined })
+        // The press and the list's anchor cover the tiny car and its pill, or the words.
+        const tall = T.height+T.pillGap+w.captionLimits.pillHeight
+        parts.push({ id, parent, kind:'label', box:{ x:chip.x-chip.w, y:chip.y-(tiny ? tall : R.chipHitRise), w:chip.w, h:tiny ? tall : R.chipHitHeight },
+          title:w.ticketTab.moreTitle(hidden.map(t => w.ticketName(t))),
+          data:state || tiny ? { ...(state ? { ticket:urgent.id } : {}), ...(tiny ? { tiny } : {}) } : undefined })
       }
     }
     for (const car of lane.cars) {
@@ -669,10 +656,7 @@ export function neonTicketGrid(yard: Yard, width: number, now = yard.at, selecte
       const text = w.ticketReplay.next(waiting)
       const right = Math.min(width-grid.pad,
         ...lane.cars.filter(other => other.y === car.y && other.x > car.x).map(other => other.x),
-        ...parts.filter(part => part.parent === ticketLanePartId(row.id) && part.id.startsWith('fold-car:') &&
-          part.box.y+S.height === car.y && part.box.x > car.x).map(part => part.box.x),
-        ...lane.chips.filter(chip => chip.y === car.y-raceCar.chipLift && chip.x > car.x)
-          .map(chip => chip.x-textAdvance(chip.text,'words',400,raceCar.chipSize)))
+        ...lane.chips.filter(chip => chip.y === (chip.tiny ? car.y : car.y-raceCar.chipLift) && chip.x > car.x).map(chip => chip.x-chip.w))
       const x = car.x+car.w+w.ticketReplay.nextGap+(car.reserveSignal ? raceCar.signalReserve : 0)
       const size = textAdvance(text,'words',400,raceCar.chipSize)
       car.next = x+size+w.ticketReplay.nextGap <= right ? { text, x, y:car.y-raceCar.chipLift }
@@ -766,8 +750,7 @@ function sideStations(yard: Yard, width: number, now: number, selected: string |
         for (const chip of row.chips) station.chips.push({ ...chip, x:chip.x+dx, y:chip.y+dy })
         moved.set(small ? `more:${col}` : `more:${partId(row.lane.id)}:${col}`,{ ...to, dx })
       }
-      // A pair too wide for one rail stands on two, as on the wide board.
-      rail += (1+Math.round(Math.max(...line.flatMap(row => row.cars.map(car => car.y-row.lane.top-railOf)))/R.stackStep))*R.stackStep
+      rail += R.stackStep
     }
     station.height = rail-R.stackStep-top+S.foot
     lanes.push(station)

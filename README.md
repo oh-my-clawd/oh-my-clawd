@@ -26,11 +26,11 @@ One promise before we go on. Oh My Clawd watches, and it passes your answers to 
 
 ## Install
 
-It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.335, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories.
+It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.347 on macOS, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories.
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**. Click **Add marketplace**, enter `oh-my-clawd/oh-my-clawd`, then click **Add plugin**.
 
-**Terminal.** In Claude Code, enter `/plugin install oh-my-clawd --marketplace oh-my-clawd/oh-my-clawd`, type `y`, then choose an installation scope.
+**Terminal.** Run `claude plugin install oh-my-clawd --marketplace oh-my-clawd/oh-my-clawd`. The pictures still show only in the desktop app.
 
 Start a new chat in a Git repository and the pane opens by itself. Type `/clawd` to open it by hand; the first time, that also turns tickets on. Only chats in the Claude desktop app can save tickets, questions and set-up choices because saving needs a desktop session ID.
 
@@ -109,7 +109,7 @@ If nothing changed, restart Claude Code.
 
 ## Remove it
 
-**Terminal.** In Claude Code, enter `/plugin uninstall oh-my-clawd`.
+**Terminal.** Run `claude plugin uninstall oh-my-clawd@oh-my-clawd`.
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**, then **Manage plugins**, and uninstall Oh My Clawd.
 

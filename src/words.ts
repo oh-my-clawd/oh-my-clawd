@@ -417,7 +417,7 @@ export const neonLimits = { titleRatio: .9, titleMinChars: 12, rollingTitleRatio
  * The title is one line above the car at board text size, `titleRaised` where a rider stands in the cell; the job word sits on the body.
  */
 export const raceCar = {
-  length: 126, wing: 22, minScale: .85, foldPairScale: .72, foldMin: 72, roleMinScale: .85, tileMinScale: .75, wheel: 9, wheelRear: 16, wheelFront: 17,
+  length: 126, wing: 22, minScale: .85, foldPairScale: .68, foldMin: 72, roleMinScale: .85, tileMinScale: .75, wheel: 9, wheelRear: 16, wheelFront: 17,
   // T119: the roof is the area box (flat top 30 to 86, its left end 4 px right of the number; one straight slope falls from there to the inner end of the wing): the rider and what it holds (up to 6.6 px left of its 22 px box) stand inside it.
   // Keep at least 2 px from the widest pose to the tile rim at tileMinScale.
   roofLeft: 30, roofRight: 86, riderLeft: 56, riderWidth: 22, tileSize: 16, tileGap: 15, deckY: -33,
@@ -427,9 +427,13 @@ export const raceCar = {
   titleSize: 11.5, titleWeight: 600, titleBase: -44, titleRaised: -65, titleRoom: 6,
   roleSize: 10, roleWeight: 600, roleBase: -12, roleMax: 9, roleRoom: 57,
   laneHeight: 88, laneGap: 4, rail: 75, stackStep: 80, signalReserve: 16,
-  chipSize: 11, chipGap: 4, chipLift: 12, chipDrop: 14, chipHitRise: 10, chipHitHeight: 14, stageSign: 96, stageWant: 270, inset: 8,
+  chipSize: 11, chipGap: 4, chipLift: 12, chipDrop: 11, chipHitRise: 10, chipHitHeight: 14, stageSign: 96, stageWant: 270, inset: 8,
 } as const
-export const ticketSiding = { width: 42, height: 11, gap: 4, scale: '.3333', cellMin: 223, chipLift: 17, carShift: 20 } as const
+/** T538: the tiny car that stands for every ticket its cell has no seat for, with the count in a glass pill over it. A pill `pillHeight` tall
+ *  (captionLimits) stands `pillGap` over the car's roof, so a hidden helper's Clawd, at `riderScale` with its feet at (`riderX`, `riderLift`) from the car's
+ *  tail and rail, has room under it. A lone car beside the tiny one stands up to `carShift` left of its place's middle. */
+export const tinyCar = { width: 42, height: 11, scale: '.3333', pillGap: 11, pillMin: 26, pillPad: 4, countSize: 11.5, countWeight: 600, countDrop: 4,
+  riderX: 20, riderLift: 9, riderScale: .62, carShift: 20 } as const
 export const ticketSignal = {
   tileClearance: 2, bonnetY: -18, headRise: 31, lowerRise: 19, stemRise: 27,
   targetRise: 39, headRadius: 4.4, headStroke: 1.8,
@@ -938,6 +942,8 @@ export function chatTitle(actor: Actor, now: number): string | undefined {
   if (actor.status === 'idle' && actor.branch) return idleTitle(branchName(actor.branch),ageSince(actor.statusSince,now,'long'))
 }
 export function overflowCount(count: number): string { return `+${count} more` }
+/** T538: the count over a tiny car. */
+export function tinyCount(count: number): string { return `+${count}` }
 export function overflowTitle(titles: string[]): string { return `No room to draw: ${titles.join(', ')}.` }
 // A quiet yard: a train with no room is a small wagon; its hover text is the train's, then this.
 export function parkedTitle(trainTitle: string): string { return `${trainTitle} Drawn small: no room for its nameplate.` }
@@ -1173,6 +1179,27 @@ export const told = {
     `Oh My Clawd: hold: decision ${id} ("${title}") is a production decision, and the person pressed "${button}" in Oh My Clawd. This is not a yes. ` +
     `${CARD_PRODUCTION(title)}`,
   note: (said: string) => ` Note: ${said}${/[.!?]$/.test(said) ? '' : '.'}`,
+}
+
+/**
+ * T540: the one short line the person reads in the chat row for a prompt Oh My Clawd sent to a chat (`told`, `ticketTold`, and `noDrift`'s order, requestLiveCard and waitAttribution).
+ * Only the row's drawing changes: the sent text, and so what the model reads, stays as it is above. Words settled by Half-Pixel (16 December).
+ * No tick anywhere: "✓ No" reads as a yes. A merge, a release or a production press that would go ahead is not a yes yet, so its line says it still needs one.
+ * `ticketId` is shown in brackets only where the sent text names a ticket. A decision's id is never shown.
+ */
+export const shortRow = {
+  join: ' · ',
+  /** The longest title or note; a longer one is cut at a word. The answer and the ticket number are never cut. */
+  chars: 80,
+  answered: (choice: string, title: string, ticketId?: string, note?: string): string =>
+    `Answered: ${choice}${shortRow.join}${title}${shortRow.ticket(ticketId)}${note === undefined ? '' : `${shortRow.join}"${note}"`}`,
+  needsYes: (title: string, ticketId?: string): string => `Still needs your Yes in this chat${shortRow.join}${title}${shortRow.ticket(ticketId)}`,
+  parked: (title: string, ticketId: string): string => `Parked${shortRow.join}${title}${shortRow.ticket(ticketId)}`,
+  dropped: (title: string, ticketId: string): string => `Dropped${shortRow.join}${title}${shortRow.ticket(ticketId)}`,
+  startThis: (title: string, ticketId: string): string => `Go${shortRow.join}${title}${shortRow.ticket(ticketId)}`,
+  ticket: (ticketId?: string): string => ticketId === undefined ? '' : ` (${ticketId})`,
+  /** The presses on a merge that mean "go ahead", beside the yes words of `ticketApproval`. Any other choice on one shows in full. */
+  mergeWords: /^(?:merge|release)\b/i,
 }
 
 /**

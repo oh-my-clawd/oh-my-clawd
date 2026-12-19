@@ -1,5 +1,5 @@
 import type { Box, Part, Scene } from '../../types/scene.ts'
-import { carSpotBox, CELL, sidingCountSpot, type Cell } from '../answering.ts'
+import { CELL, type Cell } from '../answering.ts'
 import { cast, codexCastUsed } from './cast.ts'
 import { codexPet } from './codex-pet.ts'
 import type { CodexAction } from '../words.ts'
@@ -7,7 +7,7 @@ import { roleArt } from './role-art.ts'
 import { colors, fonts, neonInk, neonLaneColor, partLook, textLook } from './looks.ts'
 import { neonWriter, escapeNeon, type Glow, type TicketDrawing } from './neon.ts'
 import { TICKET_STAGES } from '../../types/tickets.ts'
-import { captionLimits, critterLife, logWords, paneRowPx, raceCar, tallCard, ticketCard, ticketFacts, ticketFold, ticketLane, ticketSiding, ticketStage, ticketTab, ticketWelcome, pictureLimit, waitIsRed } from '../words.ts'
+import { captionLimits, critterLife, logWords, paneRowPx, raceCar, tallCard, ticketCard, ticketFacts, ticketFold, ticketLane, tinyCar, ticketStage, ticketTab, ticketWelcome, pictureLimit, waitIsRed } from '../words.ts'
 import { drawTicketFoot, emptyCaption, glassPill, type CaptionLine } from '../caption.ts'
 import { raceSignalShift, ticketLanePartId, ticketSlice } from '../ticket-geometry.ts'
 import { lifeFrozen } from './life.ts'
@@ -19,7 +19,7 @@ import { visitsRoof, type Cue } from './playlist.ts'
 import { ticketRiderArt } from './ticket-rider.ts'
 import { helperFlight } from './helper-hop.ts'
 import type { HelperHopFrame } from '../helper-hops.ts'
-import type { TicketWelcomeCopy } from '../layout/tickets.ts'
+import type { TicketChip, TicketWelcomeCopy } from '../layout/tickets.ts'
 
 export type { Clock } from './motion.ts'
 
@@ -277,7 +277,6 @@ export function drawTicketsOff(width: number, height: number, caption: CaptionLi
 export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?: string, caption:CaptionLine = emptyCaption,
   fadeCaption: boolean | number = false, alignRows = false, cardLane?: number, cell: Cell = CELL) {
   const events: PictureEvent[] = []
-  const sidingCounts = scene.parts.filter(part => part.id.startsWith('more:') && part.data?.siding === true)
   // Blink seeks in float seconds, then truncates to microseconds. Keep a roof
   // loop on the new pose when that seek falls just short of a discrete beat.
   const deadline = clock?.until === undefined ? 0 : clock.until-clock.now
@@ -301,7 +300,7 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
     return `<g><animateTransform attributeName="transform" type="translate" from="0 ${slide.from - slide.to}" to="0 0" dur="${ticketCard.railSlideMs / 1000}s" begin="${moveBegin(elapsed)}" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="${ticketCard.railEaseOut}"/>${ink}</g>`
   }
   const motionInk = clock?.before && !foldChanged && !clock.cue?.reduced ? motion(scene,clock) : undefined
-  let departingStacks = motionInk?.stackFade ? clock?.before : undefined
+  let departingCounts = motionInk?.countFade ? clock?.before : undefined
   const merge = <T,>(target:Map<string,T>, source:Map<string,T>) => {
     for (const [id,ink] of source) target.set(id,ink)
   }
@@ -314,7 +313,7 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
     merge(motionInk.laneShifts,other.laneShifts)
     merge(motionInk.laneHeights,other.laneHeights)
     if (other.releasingPair) motionInk.releasingPair = true
-    if (other.stackFade) { motionInk.stackFade = other.stackFade; departingStacks = before }
+    if (other.countFade) { motionInk.countFade = other.countFade; departingCounts = before }
     for (const id of other.front) motionInk.front.add(id)
     for (const ghost of other.ghosts) if (!motionInk.ghosts.some(g => g.id === ghost.id)) motionInk.ghosts.push(ghost)
   }
@@ -327,8 +326,6 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
   const oldSeats = seatFade?.before.lanes.flatMap(lane => lane.cars) ?? []
   const arriving = seatFade ? new Set(cars.filter(car => !oldSeats.some(old => old.partId === car.partId)).map(car => car.partId)) : undefined
   const leaving = oldSeats.filter(car => !cars.some(next => next.partId === car.partId))
-  const smallCars = scene.parts.filter(part => part.id.startsWith('fold-car:'))
-  const oldSmallCars = (seatFade?.before ?? departingStacks)?.parts.filter(part => part.id.startsWith('fold-car:')) ?? []
   const seatArrives = seatFade ? plainFade(seatElapsed, 0, 1) : ''
   const seatLeaves = seatFade ? plainFade(seatElapsed, 1, 0) : ''
   const visits = new Map<TicketDrawing['lanes'][number]['cars'][number],{cue:Cue; oldHost?:typeof cars[number]; dispatch:boolean; cueEvent:PictureEvent}>()
@@ -446,16 +443,16 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
     const sample = { animate:!!clock && !activeCue?.reduced, seconds:clock?.seconds ?? 0 }
     const flight = clock?.helperHop
     let rolling='', foreground='', movingRiders = 0
+    const movesRider = () => sample.animate && showPoses && !lifeFrozen() &&
+      movingRiders++ < Math.min(clock?.poseLimit ?? Infinity,riderLimit ?? (hold ? 0 : Infinity))
     function paintCar(car: TicketDrawing['lanes'][number]['cars'][number], ghost = false) {
       const r = car.rider
       const riderId = r?.worker.actor.id
       const hidden = riderId !== undefined && flight?.barHidden.has(riderId)
       const ready = riderId !== undefined && flight?.barStill.has(riderId)
       const job = { ...car,y:car.y-offset, cardLabels:cardLane !== undefined }
-      const movesRider = !!r && !hidden && !ghost && sample.animate && showPoses && !lifeFrozen() &&
-        movingRiders++ < Math.min(clock?.poseLimit ?? Infinity,riderLimit ?? (hold ? 0 : Infinity))
-      const rider = hidden ? '' : ticketRiderArt(ready ? { ...car, rider:{ ...r!, replay:undefined } } : car,
-        job.y,clock?.now ?? scene.at,movesRider,writer.ticketRider,seekLeadMs)
+      const rider = !r || hidden ? '' : ticketRiderArt(ready ? { ...car, rider:{ ...r!, replay:undefined } } : car,
+        job.y,clock?.now ?? scene.at,!ghost && movesRider(),writer.ticketRider,seekLeadMs)
       const state = car.state === 'wait' && clock && waitIsRed(clock.now,car.stopAt) ? 'stop' : car.state
       const signalTitle = car.signalTitle ? '<title>'+escapeNeon(car.signalTitle)+'</title>' : ''
       const visit = !still && !ghost ? visits.get(car) : undefined
@@ -541,8 +538,8 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
       body += spansLanes ? ink : slideRail(a.lane, ink, still)
     }
     const fadingSeats = !still && seatFade
-    const visibleSmallCars = fadingSeats || !still && departingStacks ? [...smallCars, ...oldSmallCars] : smallCars
-    if (lanes.some(lane => visibleSmallCars.some(part => part.parent === ticketLanePartId(lane.id)))) {
+    const oldCounts = still ? undefined : (seatFade?.before ?? departingCounts)?.lanes
+    if ([...lanes, ...oldCounts ?? []].some(lane => lane.chips.some(chip => chip.tiny))) {
       body += '<defs><g id="fold-car">'
         + '<path d="M4-14l18-5 8-14H86l14 10 18 5 7 3v3H110l-9-5-7 7H30l-9-7H6ZM0-25h22v3H0ZM109-9h17v3H109Z" fill="currentColor" fill-opacity=".85"/>'
         + `<circle cx="16" cy="-9.5" r="7.5" fill="${colors.canvas}" stroke="currentColor" stroke-width="3"/>`
@@ -566,58 +563,57 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
           parked+=timedSwap(stop,roll.elapsed,'',ink.replace('data-ticket=','data-parked-ticket='))
         } else parked+=ink
       }
-      // F1: the chip takes the colour of the most urgent car it hides.
+      // F1: the count takes the colour of the most urgent ticket it hides.
       const parent = ticketLanePartId(lane.id)
-      const paintChip = (chip:typeof lane.chips[number], index:number, count?:Part) => {
+      const paintChip = (chip: TicketChip, index: number) => {
+        const { x, w, text, state, tiny } = chip, y = chip.y-offset, edge = state ? neonInk.wait : neonInk.cool
+        if (tiny) return paintTiny(chip, tiny, y, edge)
         const label = cardLane === undefined ? '' : `data-card-label="chip:${lane.index}:${index}" `
-        let x = chip.x, y = chip.y-offset
-        if (count?.data?.siding && typeof count.data.ticket === 'string') {
-          const box = { ...count.box, y: count.box.y - offset + inset }
-          const hit = carSpotBox(sidingCountSpot(count.data.ticket, count.id, box, cell, width), cell)
-          x = hit.x + hit.w
-          y = Math.min(Math.max(y, hit.y - inset + raceCar.chipHitRise), hit.y + hit.h - inset + raceCar.chipHitRise - raceCar.chipHitHeight)
-        }
         // T469: the count wears a glass pill, its edge amber only when a ticket it hides waits on the person.
-        const textW = chip.w ?? 0, pad = raceCar.chipGap
-        const pill = !textW ? '' : glassPill(+(x - textW - pad).toFixed(3), y - raceCar.chipHitRise - (captionLimits.pillHeight - raceCar.chipHitHeight) / 2,
-          +(textW + 2 * pad).toFixed(3), undefined, chip.state ? neonInk.wait : neonInk.cool).replace('<rect ', `<rect ${label}`)
-        return `${pill}<text ${label}x="${x}" y="${y}" text-anchor="end" font-size="${raceCar.chipSize}" fill="${chip.state ? neonInk[chip.state] : colors.muted}">${chip.text}</text>`
+        const pad = raceCar.chipGap
+        // T541: under the rail there is no room for the pill; the count is words alone, as T114 drew it.
+        const pill = chip.below ? '' : glassPill(+(x - w - pad).toFixed(3), y - raceCar.chipHitRise - (captionLimits.pillHeight - raceCar.chipHitHeight) / 2,
+          +(w + 2 * pad).toFixed(3), undefined, edge).replace('<rect ', `<rect ${label}`)
+        return `${pill}<text ${label}x="${x}" y="${y}" text-anchor="end" font-size="${raceCar.chipSize}" fill="${state ? neonInk[state] : colors.muted}">${text}</text>`
       }
-      const chips = lane.chips.map((chip,i) => paintChip(chip,i,sidingCounts.find(p => p.parent === parent && p.data?.chip === i))).join('')
-      const next = smallCars.filter(part => part.parent === parent)
-      const paintSmallCar = ({box, state}: Part) => {
-        const ink = state === 'stop' || state === 'wait' ? neonInk[state] : neonLaneColor(lane.index)
-        return `<use href="#fold-car" transform="translate(${+box.x.toFixed(3)} ${box.y+box.h-offset}) scale(${ticketSiding.scale})" color="${ink}"/>`
+      // T538: the tiny car, a hidden helper's Clawd in it, and the count's pill at one height over every tiny car.
+      const paintTiny = ({ id, x: right, w, text, state }: TicketChip, { lane: ink, pill, rider }: NonNullable<TicketChip['tiny']>, y: number, edge: string) => {
+        const T = tinyCar, left = +(right - w).toFixed(3), middle = +(right - w/2).toFixed(3)
+        const color = state ? neonInk[state] : neonLaneColor(ink)
+        const pillY = y - T.height - T.pillGap - captionLimits.pillHeight
+        let clawd = ''
+        if (rider && !flight?.barHidden.has(rider.worker.actor.id)) {
+          const feetX = +(left + T.riderX).toFixed(3), feet = y - T.riderLift
+          clawd = `<g transform="translate(${feetX} ${feet}) scale(${T.riderScale}) translate(${-feetX} ${-feet})">`
+            + ticketRiderArt({ id, feetX, rider }, feet - raceCar.deckY, clock?.now ?? scene.at, movesRider(), writer.ticketRider, seekLeadMs) + '</g>'
+        }
+        return `<g data-more="${text}"><use href="#fold-car" transform="translate(${left} ${y}) scale(${T.scale})" color="${color}"/>${clawd}`
+          + glassPill(+(middle - pill/2).toFixed(3), pillY, pill, undefined, edge)
+          + `<text x="${middle}" y="${pillY + captionLimits.pillHeight/2 + T.countDrop}" text-anchor="middle" font-size="${T.countSize}" font-weight="${T.countWeight}" fill="${state ? color : colors.text}">${text}</text></g>`
       }
-      let siding = ''
-      if (moves?.stackFade && departingStacks) {
-        const counts = departingStacks.parts.filter(p => p.parent === parent && p.id.startsWith('more:'))
-        const old = departingStacks.lanes.find(l => l.id === lane.id)
-        const gone = (part:Part) => !scene.parts.some(p => p.id === part.id)
-        const stack = oldSmallCars.filter(p => p.parent === parent && gone(p)).map(paintSmallCar).join('') +
-          counts.map((p,i) => old && gone(p) ? paintChip(old.chips[i],i,p) : '').join('')
-        if (stack) seatInk += '<g opacity="0">'+moves.stackFade+stack+'</g>'
+      let chips = ''
+      if (moves?.countFade && departingCounts) {
+        const gone = departingCounts.lanes.find(row => row.id === lane.id)?.chips.map((chip,i) => lane.chips.some(now => now.id === chip.id) ? '' : paintChip(chip,i)).join('')
+        if (gone) seatInk += '<g opacity="0">'+moves.countFade+gone+'</g>'
       }
       if (fadingSeats) {
         const oldLane = fadingSeats.before.lanes.find(row => row.id === lane.id)
-        const railDelta = (lane.railOffset ?? 0) - (oldLane?.railOffset ?? 0)
-        const old = oldSmallCars.filter(part => part.parent === parent)
-        const sameSeat = (a: Part, b: Part) => a.id === b.id && a.box.x === b.box.x && a.box.y + railDelta === b.box.y
-        for (const part of old) if (!next.some(car => sameSeat(part, car))) {
-          seatInk += `<g opacity="0">${seatLeaves}${paintSmallCar(part)}</g>`
+        const railDelta = (lane.railOffset ?? 0) - (oldLane?.railOffset ?? 0), old = oldLane?.chips ?? []
+        const sameSeat = (a: TicketChip, b: TicketChip) => a.id === b.id && a.x === b.x && a.y + railDelta === b.y
+        for (const [i,chip] of old.entries()) if (!lane.chips.some(now => sameSeat(chip, now))) {
+          seatInk += `<g opacity="0">${seatLeaves}${paintChip(chip,i)}</g>`
         }
-        for (const part of next) {
-          const ink = paintSmallCar(part)
-          if (old.some(car => sameSeat(car, part))) siding += ink
+        for (const [i,chip] of lane.chips.entries()) {
+          const ink = paintChip(chip,i)
+          if (old.some(was => sameSeat(was, chip))) chips += ink
           else seatInk += `<g opacity="0">${seatArrives}${ink}</g>`
         }
         for (const car of leaving) if (car.lane === lane.index) {
           seatInk += `<g opacity="0">${seatLeaves}${paintCar(car,true)}</g>`
         }
-      } else siding = next.map(paintSmallCar).join('')
-      const marks = siding + chips
+      } else chips = lane.chips.map(paintChip).join('')
       const shift = moves?.laneShifts.get(parent)
-      body += slideRail(lane.index, parked + (marks && shift ? '<g>'+shift+marks+'</g>' : marks), still) + seatInk
+      body += slideRail(lane.index, parked + (chips && shift ? '<g>'+shift+chips+'</g>' : chips), still) + seatInk
     }
     if (!still) for (const car of ghosts) {
       if (omitted.has(car.partId) || folding && omitted.has('fold-leaving') || !whole && laneIndex !== car.lane) continue
@@ -655,7 +651,8 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
       (clock && clock.now < (clock.until ?? 0)) || (before && elapsed < critterLife.trailFadeMs) || fadeCaption
     // T96: the side board is one picture or none; its stations are not lanes to mount apart.
     const pictures = fitTicketPictures(scene.side ? [] : scene.lanes.map(l => l.index),events,render,clock !== undefined && !clock.cue?.reduced,
-      lane => scene.lanes.filter(l => lane === undefined || lane === l.index).reduce((count,l) => count+l.cars.filter(car => car.rider).length,0),
+      lane => scene.lanes.filter(l => lane === undefined || lane === l.index)
+        .reduce((count,l) => count+l.cars.filter(car => car.rider).length+l.chips.filter(chip => chip.tiny?.rider).length,0),
       transient ? (lane,glow,omitted,poses,hold,limit) => render(lane,glow,omitted,poses,hold,limit,true) : undefined)
     return pictures.map(({source,lane,still}) => {
       if (scene.folded) lane = undefined

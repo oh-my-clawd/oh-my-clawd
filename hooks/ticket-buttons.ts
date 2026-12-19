@@ -1,5 +1,5 @@
 import type { BoxProps, ButtonProps, ElementConstructor } from 'claude-code'
-import { carSpotBox, carSpots, NBSP, smallCarSpots, spacesFor, ticketListSpots, ticketOverflowSpots, ticketSignalSpots, UNSEEN, type CarSpot, type Cell, type TicketSpot } from '../src/answering.ts'
+import { carSpotBox, carSpots, NBSP, spacesFor, spotKey, spotRows, ticketListSpots, ticketSignalSpots, UNSEEN, type CarSpot, type Cell, type TicketSpot } from '../src/answering.ts'
 import type { Box as PixelBox, Scene } from '../types/scene.ts'
 import { pressNames } from '../src/words.ts'
 
@@ -49,29 +49,31 @@ export function ticketButtons(scene: Scene & { buttonScene?: Scene; buttonCover?
   openList?: (key: string, spot: TicketSpot) => (() => void) | undefined, nameOf: (ticket: string) => string = ticket => ticket) {
   const hits = scene.buttonScene ?? scene
   const targets = [...carSpots(hits, cell), ...ticketSignalSpots(hits, cell)]
-  const counts: TicketSpot[] = openList ? ticketListSpots(hits, cell) : ticketOverflowSpots(hits, cell)
+  const counts = ticketListSpots(hits, cell)
   const overflow = 'side' in hits && hits.side === true
     ? counts.flatMap(count => openSpot(count, targets, cell, hits.width)) : counts
   const cover = scene.buttonCover
-  const siding = smallCarSpots(hits, cell).flatMap(spot => cover ? outsidePill(spot, cover, cell) : [spot])
-  // The full-car buttons end inside their plates, and the count sits on a row above the siding.
   const shown = (spot: TicketSpot) => spot.ticket === undefined || !covered.includes(spot.ticket)
-  const carPresses = [...siding, ...targets].filter(shown)
+  const carPresses = targets.filter(shown)
     .map(spot => ({ spot, press: select(spot.ticket), name: (spot.key.startsWith('signal:') ? pressNames.waits : pressNames.ticket)(nameOf(spot.ticket)) }))
   // Without a list, a waiting count picks its ticket and a plain count leaves the pointer to its title.
-  const countPresses = overflow.filter(shown).flatMap(spot => {
-    const press = openList?.(spot.key, spot)
-    if (press) return [{ spot, press, name: pressNames.list }]
-    if (spot.ticket === undefined) return []
-    return [{ spot, press: select(spot.ticket), name: pressNames.ticket(nameOf(spot.ticket)) }]
+  const countPresses = (isTiny: boolean) => overflow.filter(spot => (spot.rows !== undefined) === isTiny && shown(spot)).flatMap(count => {
+    const list = openList?.(count.key, count)
+    const press = list ?? (count.ticket === undefined ? undefined : select(count.ticket))
+    if (!press) return []
+    const name = list || count.ticket === undefined ? pressNames.list : pressNames.ticket(nameOf(count.ticket))
+    // The first row left beside the card keeps the count's own key, so the same press opens and closes the list.
+    return spotRows(count).flatMap(spot => isTiny && cover ? outsidePill(spot, cover, cell) : [spot])
+      .map((spot, i) => ({ spot: { ...spot, key: spotKey(count.key, i) }, press, name }))
   })
-  return [...carPresses, ...countPresses].map(({ spot, press, name }) => Box({
+  // The tiny car's press fills its whole cells, so it lies under the cars' and the signals' own.
+  return [...countPresses(true), ...carPresses, ...countPresses(false)].map(({ spot, press, name }) => Box({
     key: `at:${spot.key}`, position: 'absolute', top: spot.row, left: spot.column,
     children: unseen(Button, spot.key, name, NBSP.repeat(spot.spaces), press),
   }))
 }
 
-function outsidePill(spot: CarSpot, pill: PixelBox, cell: Cell): CarSpot[] {
+function outsidePill(spot: TicketSpot, pill: PixelBox, cell: Cell): TicketSpot[] {
   const { x, y, w, h } = carSpotBox(spot, cell)
   const right = x + w, pillRight = pill.x + pill.w
   if (right <= pill.x || x >= pillRight || y + h <= pill.y || y >= pill.y + pill.h) return [spot]

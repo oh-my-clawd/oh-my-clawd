@@ -2,6 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import type { Yard } from '../types/yard.ts'
 import { readOnlyGitEnv, settlesWithin, type Io, type GitRun } from '../src/git/run.ts'
 import { linesOf, tellPlatform } from '../src/git/parse.ts'
+import { tellTextPlatform } from '../src/layout/text-width.ts'
 import { ancestorsOf, isInsideAny, newCache, readGit, type Cache, type GitRead, type ReadFailed } from '../src/git/read.ts'
 import { readTicketCommits, type TaggedTips, type TicketHistory } from '../src/git/ticket-history.ts'
 import { buildYard, failedYard, firstStartOf, withSetup, yardEvents } from '../src/model.ts'
@@ -393,10 +394,19 @@ async function chatFolder($: EngineInterface): Promise<string | undefined> {
   try { return await $.session.cwd() ?? '' } catch { return undefined }
 }
 
-/** Engine-loaded code has no `process`: learn the platform once, for path folding. A refusal keeps folding, as before. */
+/**
+ * Engine-loaded code has no `process`: learn the platform once, for path folding and (T537) for the measured font table the
+ * layout fits words with: San Francisco and Menlo on a Mac, Segoe UI and Consolas elsewhere. A refusal keeps both as before.
+ */
 let platformLearned: Promise<void> | undefined
 function learnPlatform($: EngineInterface): Promise<void> {
-  return platformLearned ??= (async () => { try { tellPlatform((await $.session.info())?.platform) } catch {} })()
+  return platformLearned ??= (async () => {
+    try {
+      const platform = (await $.session.info())?.platform
+      tellPlatform(platform)
+      tellTextPlatform(platform)
+    } catch {}
+  })()
 }
 
 async function readOnce($: EngineInterface, force: boolean, run: number): Promise<void> {

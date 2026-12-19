@@ -6,7 +6,7 @@ import type { Decision, Yard } from '../types/yard.ts'
 import type { Box, Scene } from '../types/scene.ts'
 import { canAnswer, CONFIRM_IN_CHAT } from './decisions.ts'
 import { textAdvance, textWidth } from './layout/text-width.ts'
-import { askLink, captionLimits, decisionCard, nativePillPadPx, overlayPaddingPx, pillPadColumns, productionAnswer, raceCar, reviewRowLabel, ticket as words, ticketCard, ticketSiding, ticketSignal } from './words.ts'
+import { askLink, captionLimits, decisionCard, nativePillPadPx, overlayPaddingPx, pillPadColumns, productionAnswer, reviewRowLabel, ticket as words, ticketCard, ticketSignal } from './words.ts'
 
 /** The pane's grid: one cell is 8.46 px wide and 20 tall at 100 % (DESIGN §6 rule 1). */
 export type Cell = { width: number; height: number }
@@ -140,20 +140,24 @@ export function clashSpots(scene: Scene, clashes: Yard['clashes'], cell: Cell = 
 }
 
 /** One unseen button over a car on the Tickets tab: a press selects it (Slice 2, item 6). */
-export type TicketSpot = { key: string; row: number; column: number; spaces: number; ticket?: string }
+export type TicketSpot = { key: string; row: number; column: number; spaces: number; ticket?: string; rows?: number }
 export type CarSpot = TicketSpot & { ticket: string }
 
 export function carSpotBox(spot: TicketSpot, cell: Cell): Box {
-  return { x: spot.column * cell.width, y: spot.row * cell.height, w: buttonWidth(spot.spaces), h: cell.height }
+  return { x: spot.column * cell.width, y: spot.row * cell.height, w: buttonWidth(spot.spaces), h: (spot.rows ?? 1) * cell.height }
 }
 
-/** A roof and body can straddle a cell boundary. Give every occupied row a press. */
-function carSpotRows(spot: CarSpot, box: Box, cell: Cell): CarSpot[] {
-  const first = Math.max(0, Math.floor(box.y / cell.height))
-  const end = Math.ceil((box.y + box.h) / cell.height)
-  return Array.from({ length: end - first }, (_, i) => ({
-    ...spot, row: first + i, key: i === 0 ? spot.key : spot.key + (i === 1 ? ':body' : ':body:' + i),
-  }))
+/** A car can straddle a cell boundary: the rows it stands in. */
+function boxRows(box: Box, cell: Cell) {
+  const row = Math.max(0, Math.floor(box.y / cell.height))
+  return { row, rows: Math.ceil((box.y + box.h) / cell.height) - row }
+}
+
+export const spotKey = (key: string, i: number) => i === 0 ? key : key + (i === 1 ? ':body' : ':body:' + i)
+
+/** A Button is one row tall. Give every row of the spot its own press. */
+export function spotRows<S extends TicketSpot>({ rows = 1, ...spot }: S) {
+  return Array.from({ length: rows }, (_, i) => ({ ...spot, row: spot.row + i, key: spotKey(spot.key, i) }))
 }
 
 /** Each car's unseen press covers its whole plate (T121: the click wins over the hover callout). */
@@ -168,27 +172,8 @@ export function carSpots(scene: Scene, cell: Cell = CELL): CarSpot[] {
     const column = Math.min(first, Math.max(0, columns - span))
     const row = Math.max(0, Math.round((box.y + box.h / 2 - cell.height / 2) / cell.height))
     const spot = { ticket, key, row, column, spaces }
-    return part.data?.siding === true ? carSpotRows(spot, box, cell) : [spot]
-  })
-}
-
-export function smallCarSpots(scene: Scene, cell: Cell = CELL): CarSpot[] {
-  const cars = scene.parts.flatMap(part => part.id.startsWith('fold-car:') && typeof part.data?.ticket === 'string'
-    ? [{ ticket: part.data.ticket, key: part.id, box: part.box }] : [])
-    .sort((a, b) => b.box.x - a.box.x)
-  return cars.flatMap(({ ticket, key, box }) => {
-    const column = Math.max(0, Math.floor(box.x / cell.width))
-    const left = column * cell.width
-    const right = Math.ceil((box.x + box.w) / cell.width) * cell.width
-    const spaces = Math.ceil((right - left - UNSEEN.base) / UNSEEN.perSpace)
-    return carSpotRows({ ticket, key, row: 0, column, spaces }, box, cell).map(spot => {
-      // Paint the left target last when the cell boundary crosses its tail.
-      // Its label must end in the gap before the next drawn car starts.
-      const top = spot.row * cell.height
-      const edge = Math.min(...cars.filter(({ box: other }) => other.x > box.x &&
-        other.y < top + cell.height && other.y + other.h > top).map(({ box: other }) => other.x))
-      return left + buttonWidth(spaces) <= edge ? spot : { ...spot, spaces: spacesFor(edge - left) }
-    })
+    // Beside the tiny car a press fills every row of the plate, so it wins over the tiny car's where a cell holds both.
+    return part.data?.tiny ? spotRows({ ...spot, ...boxRows(box, cell) }) : [spot]
   })
 }
 
@@ -208,51 +193,22 @@ export function ticketSignalSpots(scene: Scene, cell: Cell = CELL): CarSpot[] {
   })
 }
 
-/** Keep a pressable siding count on a whole row above its small-car roof. */
-export function sidingCountSpot(ticket: string, key: string, box: Box, cell: Cell, width: number): CarSpot {
-  return { ticket, ...sidingCount(key, box, cell, width) }
-}
-
-function sidingCount(key: string, box: Box, cell: Cell, width: number): TicketSpot {
-  const columns = Math.max(1, Math.floor(width / cell.width))
-  const { row, column } = place(key, 'head', 'ticket', box, spacesFor(box.w), cell, columns)
-  const roof = box.y + raceCar.chipHitRise + ticketSiding.chipLift - ticketSiding.height
-  const right = box.x + box.w
-  const spaces = Math.max(1, Math.round((right - column * cell.width - UNSEEN.base) / UNSEEN.perSpace))
-  return { key, row: Math.min(row, Math.max(0, Math.floor(roof / cell.height) - 1)), column, spaces }
-}
-
-/** A count chip opens the most urgent hidden ticket in its cell. */
-export function ticketOverflowSpots(scene: Scene, cell: Cell = CELL): CarSpot[] {
-  const columns = Math.max(1, Math.floor(scene.width / cell.width))
-  return scene.parts.flatMap(part => {
-    const ticket = part.data?.ticket
-    if (!part.id.startsWith('more:') || typeof ticket !== 'string') return []
-    if (part.data?.siding === true) return [sidingCountSpot(ticket, part.id, part.box, cell, scene.width)]
-    const spaces = spacesFor(part.box.w)
-    const { row, column } = place(part.id, 'head', 'ticket', part.box, spaces, cell, columns)
-    return [{ ticket, key:part.id, row, column, spaces }]
-  })
-}
-
-/** Both Full and Small have list targets for plain counts as well as waiting counts. */
+/** Each cell's count: the tiny car with its pill, or the words. A press opens its list; `ticket` is the most urgent one that waits behind it. */
 export function ticketListSpots(scene: Scene, cell: Cell = CELL): TicketSpot[] {
-  const legacy = new Map(ticketOverflowSpots(scene, cell).map(spot => [spot.key, spot]))
-  const smallCars = scene.parts.filter(part => part.id.startsWith('fold-car:'))
   const columns = Math.max(1, Math.floor(scene.width / cell.width))
   return scene.parts.flatMap(part => {
     if (!part.id.startsWith('more:')) return []
-    const key = part.id, { box } = part
-    const existing = legacy.get(key)
-    if (existing) return [existing]
-    // A plain count has no signal data. Its siding ends directly below the count's right end.
-    const roof = box.y + raceCar.chipHitRise + ticketSiding.chipLift - ticketSiding.height
-    const siding = smallCars.some(car => car.parent === part.parent && Math.round(car.box.y) === Math.round(roof) &&
-      Math.round(car.box.x + car.box.w) === Math.round(box.x + box.w))
-    if (siding) return [sidingCount(key, box, cell, scene.width)]
+    const { id: key, box } = part
+    const ticket = typeof part.data?.ticket === 'string' ? { ticket: part.data.ticket } : {}
+    if (part.data?.tiny) {
+      const column = Math.max(0, Math.floor(box.x / cell.width))
+      const right = Math.ceil((box.x + box.w) / cell.width) * cell.width
+      const spaces = Math.max(1, Math.ceil((right - column * cell.width - UNSEEN.base) / UNSEEN.perSpace))
+      return [{ key, column, spaces, ...boxRows(box, cell), ...ticket }]
+    }
     const spaces = spacesFor(box.w)
     const { row, column } = place(key, 'head', 'ticket', box, spaces, cell, columns)
-    return [{ key, row, column, spaces }]
+    return [{ key, row, column, spaces, ...ticket }]
   })
 }
 

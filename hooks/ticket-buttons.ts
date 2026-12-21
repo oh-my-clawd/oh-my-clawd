@@ -50,20 +50,19 @@ export function ticketButtons(scene: Scene & { buttonScene?: Scene; buttonCover?
   const hits = scene.buttonScene ?? scene
   const targets = [...carSpots(hits, cell), ...ticketSignalSpots(hits, cell)]
   const counts = ticketListSpots(hits, cell)
-  const overflow = 'side' in hits && hits.side === true
-    ? counts.flatMap(count => openSpot(count, targets, cell, hits.width)) : counts
+  const isSide = 'side' in hits && hits.side === true
   const cover = scene.buttonCover
   const shown = (spot: TicketSpot) => spot.ticket === undefined || !covered.includes(spot.ticket)
   const carPresses = targets.filter(shown)
     .map(spot => ({ spot, press: select(spot.ticket), name: (spot.key.startsWith('signal:') ? pressNames.waits : pressNames.ticket)(nameOf(spot.ticket)) }))
   // Without a list, a waiting count picks its ticket and a plain count leaves the pointer to its title.
-  const countPresses = (isTiny: boolean) => overflow.filter(spot => (spot.rows !== undefined) === isTiny && shown(spot)).flatMap(count => {
+  const countPresses = (isTiny: boolean) => counts.filter(spot => (!isSide && spot.rows !== undefined) === isTiny && shown(spot)).flatMap(count => {
     const list = openList?.(count.key, count)
     const press = list ?? (count.ticket === undefined ? undefined : select(count.ticket))
     if (!press) return []
     const name = list || count.ticket === undefined ? pressNames.list : pressNames.ticket(nameOf(count.ticket))
-    // The first row left beside the card keeps the count's own key, so the same press opens and closes the list.
-    return spotRows(count).flatMap(spot => isTiny && cover ? outsidePill(spot, cover, cell) : [spot])
+    // The first row left beside the card or a car keeps the count's own key, so the same press opens and closes the list.
+    return spotRows(count).flatMap(spot => isSide ? openSpot(spot, targets, cell, hits.width) : isTiny && cover ? outsidePill(spot, cover, cell) : [spot])
       .map((spot, i) => ({ spot: { ...spot, key: spotKey(count.key, i) }, press, name }))
   })
   // The tiny car's press fills its whole cells, so it lies under the cars' and the signals' own.

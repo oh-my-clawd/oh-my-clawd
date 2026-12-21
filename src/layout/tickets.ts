@@ -130,16 +130,16 @@ export function ticketCarState(yard: Yard, t: Ticket): 'stop' | 'wait' | undefin
   return waitColor(waitPriority(ticketAttention(yard).waitOf(t), yard.at))
 }
 
-/** A Full count names a lane and stage. A Small count has no parent and spans the whole stage. */
+/** A Full count's id names a lane and stage. A Small count's names only its stage, and spans the lanes. */
 export function foldedTicketsFor(yard: Yard, scene: Pick<Scene, 'parts'>, key: string, workers?: ReadonlyMap<string, TicketWorkers>) {
   const count = scene.parts.find(part => part.id === key)
   if (!count) return []
-  const { parent } = count
-  const stage = TICKET_STAGES[Number(key.slice(key.lastIndexOf(':') + 1))]
+  // T549: read the lane from the id: the side board's lane counts stand free, with no parent.
+  const [, ...cell] = key.split(':'), stage = TICKET_STAGES[Number(cell.pop())], [lane] = cell
   const lanes = new Set(yard.lanes.map(lane => lane.id))
   const full = new Set(scene.parts.filter(part => part.kind === 'train').map(part => part.id))
   const hidden = (yard.tickets?.list ?? []).filter(ticket => ticket.state !== 'dropped' && ticket.stage === stage &&
-    (parent === undefined || ticketLanePartId(ticket.lane !== undefined && lanes.has(ticket.lane) ? ticket.lane : '') === parent) &&
+    (lane === undefined || partId(ticket.lane !== undefined && lanes.has(ticket.lane) ? ticket.lane : '') === lane) &&
     !full.has('car:' + partId(ticket.id)))
   // Seat counts and fit checks need only the membership. Order the rows when the list is open.
   if (!workers) return hidden

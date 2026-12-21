@@ -294,12 +294,17 @@ export function placeTicketOverlay(picture: TicketPicture, pill: TicketCardPlan,
 }
 
 /** The text room of a "+N more" list row, in columns. */
-export const listRowColumns = (cell: Cell) => ticketOverlayLayout(cell, { x: 0, y: 0, w: 0, h: 0 }, []).textRoom(decisionCard.columns)
+export const listRowColumns = (cell: Cell, columns: number = decisionCard.columns) => ticketOverlayLayout(cell, { x: 0, y: 0, w: 0, h: 0 }, []).textRoom(columns)
 
 /** Fit complete buttons, with the same card frame and places as Details. */
 export function placeTicketList(anchor: Box, tickets: readonly Ticket[], cell: Cell, pane: Box, protectedPills: readonly Box[],
   inkOf?: (ticket: Ticket) => string) {
-  const room = listRowColumns(cell)
+  // T549: over the side board the card keeps a column free on each side, and narrows where the pane has no room for its usual width.
+  // The slot is rounded down to pixels and the card snaps to whole cells, so on the right the frame's stroke is all that is held back.
+  const isSide = pane.w < TICKET_GRID_MIN
+  const columns = isSide ? Math.min(decisionCard.columns, Math.round(pane.w / cell.width) - 2) : decisionCard.columns
+  const space = isSide ? { ...pane, x: pane.x + cell.width, w: pane.w - cell.width - ticketFacts.edgePx } : pane
+  const room = listRowColumns(cell, columns)
   const labelOf = (ticket: Ticket) => {
     const title = ticket.title.trim().split(/\s+/)
     const name = (title: string) => ticketName({ id: ticket.id, title })
@@ -310,7 +315,7 @@ export function placeTicketList(anchor: Box, tickets: readonly Ticket[], cell: C
     return name(title.slice(0, end).join(' ') + ellipsis)
   }
   return placeList(anchor, tickets.map(ticket => ({ key: `ticket-list:${ticket.id}`, text: labelOf(ticket), ticket: ticket.id, ink: inkOf?.(ticket) })),
-    cell, pane, protectedPills)
+    cell, space, protectedPills, columns)
 }
 
 /** T492: Crew's "+N more" list on the same card, a chat a row, its words cut on whole characters to the row. */
@@ -321,9 +326,10 @@ export function placeCrewList(anchor: Box, chats: readonly { id: string; text: s
 }
 
 /** The "+N more" list card beside its count (T326, T469), its rows cut to what fits and ended by "+N more"; Crew's too (T492). */
-export function placeList(anchor: Box, rows: DetailRow[], cell: Cell, pane: Box, protectedPills: readonly Box[]) {
+export function placeList(anchor: Box, rows: DetailRow[], cell: Cell, pane: Box, protectedPills: readonly Box[],
+  columns: number = decisionCard.columns) {
   const obstacles = [...protectedPills, anchor]
-  const { columns, frameRows, floorColumn, snap } = ticketOverlayLayout(cell, pane, obstacles)
+  const { frameRows, floorColumn, snap } = ticketOverlayLayout(cell, pane, obstacles)
   const w = columns * cell.width
   const available = Math.floor(pane.h / cell.height) - frameRows
   const right = floorColumn(rightOf(pane)) * cell.width
@@ -333,7 +339,8 @@ export function placeList(anchor: Box, rows: DetailRow[], cell: Cell, pane: Box,
     ]
     const h = (count + frameRows) * cell.height
     const places = aroundTicketAnchor(anchor, w, h, pane, bottomOf(anchor))
-    const left = clamp(anchor.x, pane.x, right - w)
+    // The pane's own left wins where a card as wide as the pane rounds to a hair less.
+    const left = Math.max(pane.x, Math.min(anchor.x, right - w))
     if (left !== anchor.x) places.push(...places.filter(place => place.place === 'under' || place.place === 'above')
       .map(place => ({ ...place, x: left })))
     for (const candidate of places) {

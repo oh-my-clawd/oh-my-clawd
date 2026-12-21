@@ -1536,7 +1536,9 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       pressedCar.select()
       if (list !== undefined) pressedCar.toggleList(list)
     }
-    const listBoard = slot >= TICKET_GRID_MIN && !!yard.tickets?.isOn
+    const listBoard = !!yard.tickets?.isOn
+    // T549: under the board's width the side board stands in, and no Small/Full pill is drawn.
+    const sideBoard = slot < TICKET_GRID_MIN
     if (!listBoard) seatedList(yard)
     const view = viewOf(e.props.scroll)
     const shownRows = view?.rows
@@ -1561,7 +1563,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     // The Log pill under the last stage, and Small at the top while it shows: no card covers them.
     const protectedFor = (priorRows: number, footTop: number) => {
       const pills = protectedPill(captionLimits.pillWidth, (priorRows + footTop) * paneRowPx, priorRows + Math.round(footTop))
-      if (listBoard) pills.push(...protectedPill(ticketFold.pillWidth, folded ? paneRowPx : 0, folded ? ticketCard.compactPillRow : 0))
+      if (listBoard && !sideBoard) pills.push(...protectedPill(ticketFold.pillWidth, folded ? paneRowPx : 0, folded ? ticketCard.compactPillRow : 0))
       return pills
     }
     // T469: the one tall card: its rows, its pill row, and its place on the pictures as they stand (the track does not drop for it).
@@ -1738,7 +1740,9 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       detailRows, cell, pane, protectedPills) : undefined
     const detailsOverlay = pressedCar.details && detailRows && pillIndex >= 0 ? placeTicketOverlay(layers[pillIndex], stages[pillIndex].card!,
       detailRows, cell, pane, protectedPills) : sheetOverlay
-    // T538: every count opens its list, on Small too. There, check that the list fits before putting a Button over the count's hint.
+    // T538: every count opens its list, on Small too. There, and on the side board (T549), check that the list fits before putting a
+    // Button over the count's hint.
+    const checksFit = folded || sideBoard
     const listFor = (layer: TicketPicture, spot: TicketSpot) => {
       const hits = layer.scene.buttonScene ?? layer.scene
       const open = spot.key === pressedCar.list
@@ -1772,17 +1776,23 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       // One row fits a single ticket. Longer lists need at least one ticket and the remaining count.
       const placed = open ? placeTicketList(anchor, list, cell, pane, obstacles, inkOf)
         : placeTicketList(anchor, list.slice(0, 2), cell, pane, obstacles)
-      if (folded && !placed?.rows.some(row => row.ticket !== undefined)) return undefined
+      if (checksFit && !placed?.rows.some(row => row.ticket !== undefined)) return undefined
       return placed && { ...placed, lane: ticketLaneIndex(yard, list[0]!) }
     }
     // A clipped count keeps its open list until it returns. A missing count closes it.
     const listOverlay = pressedCar.list === undefined || !listBoard ? undefined : (() => {
+      const namesLane = (key: string) => key.split(':').length > 2
+      let isOtherForm = false
       for (const layer of layers) {
         const hits = layer.scene.buttonScene ?? layer.scene
-        const spot = ticketListSpots(hits, cell).find(spot => spot.key === pressedCar.list)
+        const spots = ticketListSpots(hits, cell), spot = spots.find(spot => spot.key === pressedCar.list)
         if (spot) return listFor(layer, spot)
+        isOtherForm ||= spots.some(spot => namesLane(spot.key) !== namesLane(pressedCar.list!))
       }
-      pressedCar.closeList()
+      // T549: the side board changes form as the pane's height changes. A list of the other form waits for its own
+      // board to come back, as it did while the pane was narrow, and closes once its cell no longer folds.
+      if (sideBoard && isOtherForm) seatedList(yard)
+      else pressedCar.closeList()
     })()
     // T469: presses under the tall card step aside, as under the Details card (its frame has half a row above and below its rows).
     const tallOverlay = tallPlan && { bounds: { left: tallPlan.left, top: tallPlan.top - .5, width: tallPlan.columns, height: tallPlan.rows.length + 1 } }
@@ -1790,7 +1800,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const shownList = detailsOverlay ?? listOverlay
     const presses = (picture: TicketPicture, hover: string, covered?: string[]) => {
       const openList = !listBoard ? undefined : (key: string, spot: TicketSpot) => {
-        if (!folded) return toggleList(key)
+        if (!checksFit) return toggleList(key)
         const fits = key === pressedCar.list ? listOverlay : listFor(picture, spot)
         return fits ? toggleList(key) : undefined
       }
@@ -1969,7 +1979,9 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
           const { sheet, card } = stages[i]
           const stageRows = layerRows[i], band = p.selectedBand
           const sheetHover = sheet && band && !sheet.outsideBand ? drawTicketSheet(p.hover, p.width, band, p.foot) : p.hover
-          const hover = tallPlan ? hoverOutside(sheetHover, { ...tallPlan.frame, y: tallPlan.frame.y - p.top }) : sheetHover
+          // T549: on the side board other stations lie under the open list, so their hints go as under the tall card.
+          const hover = [tallPlan?.frame, sideBoard ? listFrame : undefined].reduce((hover, frame) =>
+            frame ? hoverOutside(hover, { ...frame, y: frame.y - p.top }) : hover, sheetHover)
           // Today's one-line card, then the tall card or the list's frame and rows over it, each in the picture (or a layer of its own when the picture is full).
           const withCard = card ? paintTicketCard(p, card, cell, false) : undefined
           const withArt = overlayArt ? paintPaneArt({ ...p, source: withCard?.source ?? p.source }, overlayArt, tallPlan?.frame) : undefined

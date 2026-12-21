@@ -193,8 +193,11 @@ export function ticketSignalSpots(scene: Scene, cell: Cell = CELL): CarSpot[] {
   })
 }
 
-/** Each cell's count: the tiny car with its pill, or the words. A press opens its list; `ticket` is the most urgent one that waits behind it. */
-export function ticketListSpots(scene: Scene, cell: Cell = CELL): TicketSpot[] {
+/**
+ * Each cell's count: the tiny car with its pill, or the words. A press opens its list; `ticket` is the most urgent one that waits behind it.
+ * T549: the side board's words can stand on a line between two rows, so there the press fills every row their glass pill touches.
+ */
+export function ticketListSpots(scene: Scene & { side?: boolean }, cell: Cell = CELL): TicketSpot[] {
   const columns = Math.max(1, Math.floor(scene.width / cell.width))
   return scene.parts.flatMap(part => {
     if (!part.id.startsWith('more:')) return []
@@ -208,7 +211,8 @@ export function ticketListSpots(scene: Scene, cell: Cell = CELL): TicketSpot[] {
     }
     const spaces = spacesFor(box.w)
     const { row, column } = place(key, 'head', 'ticket', box, spaces, cell, columns)
-    return [{ key, row, column, spaces, ...ticket }]
+    const pill = { ...box, y: box.y - (captionLimits.pillHeight - box.h) / 2, h: captionLimits.pillHeight }
+    return [{ key, row, column, spaces, ...(scene.side ? boxRows(pill, cell) : {}), ...ticket }]
   })
 }
 

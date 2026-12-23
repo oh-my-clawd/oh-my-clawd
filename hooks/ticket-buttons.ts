@@ -1,6 +1,7 @@
 import type { BoxProps, ButtonProps, ElementConstructor } from 'claude-code'
 import { carSpotBox, carSpots, NBSP, spacesFor, spotKey, spotRows, ticketListSpots, ticketSignalSpots, UNSEEN, type CarSpot, type Cell, type TicketSpot } from '../src/answering.ts'
 import type { Box as PixelBox, Scene } from '../types/scene.ts'
+import type { ListPage } from '../src/ticket-details.ts'
 import { pressNames } from '../src/words.ts'
 
 export function ticketSelection() {
@@ -9,10 +10,17 @@ export function ticketSelection() {
   let details = false
   let list: string | undefined
   let anchor: string | undefined
+  let page: ListPage | undefined
+  const setList = (key?: string) => {
+    if (key !== list) page = undefined
+    list = key
+  }
   return {
     get id() { return id },
     get details() { return details },
     get list() { return list },
+    /** T558: where the open list's shown page starts; undefined is its first page. */
+    get page() { return page },
     /** T400: the count whose list row picked the ticket; its card points there and the list stays open. */
     get anchor() { return id === undefined ? undefined : anchor },
     answering: (question?: string) => sheet !== undefined && sheet === question,
@@ -20,21 +28,22 @@ export function ticketSelection() {
       id = toggle && id === ticket ? undefined : ticket
       sheet = undefined
       details = false
-      list = from
+      setList(from)
       anchor = from
     },
     openAnswer(question: string) {
       sheet = question
       details = false
-      list = undefined
+      setList()
     },
-    flipDetails() { details = !details; list = undefined },
+    flipDetails() { details = !details; setList() },
     toggleList(key: string) {
-      list = list === key ? undefined : key
+      setList(list === key ? undefined : key)
       details = false
       sheet = undefined
     },
-    closeList() { list = undefined },
+    closeList() { setList() },
+    pageList(key: string, next?: ListPage) { if (list === key) page = next },
   }
 }
 

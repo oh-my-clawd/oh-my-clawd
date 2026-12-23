@@ -9,6 +9,9 @@ export type ActivityCall = { tool: string; input: Readonly<Record<string, unknow
 export const isMemoryPath = (path: string): boolean => /(?:^|[\\/])memory[\\/]|MEMORY\.md$/i.test(path)
 type ActivityChat = { status: string; name: string; now: number; statusSince?: number; testRuns?: number }
 
+/** A helper that ended, well or not. */
+export const isFinished = ({ status }: { status: string }): boolean => status === 'done' || status === 'failed'
+
 /** The same name and prior event count always choose the same move. */
 export function pick(name: string, count: number, n: number): number {
   let sum = count

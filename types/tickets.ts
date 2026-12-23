@@ -24,6 +24,8 @@ export type TicketEvent =
   | { kind: 'taken'; id: string; at: number; by: TicketBy; from?: TicketBy }
   /** A branch linked; `sha` is its tip then and `wasAhead` whether it had commits the trunk lacked, so a later read can tell "not started" from "merged". */
   | { kind: 'linked'; id: string; at: number; by: TicketBy; branch: string; sha?: string; wasAhead?: boolean; gitStage?: true }
+  /** T555: a linked branch's tip, seen while it held work of its own. `into`: the trunk commit a squash or rebase merge put that work in. No ticket id: every ticket on the branch reads it. */
+  | { kind: 'tip'; id: ''; at: number; by: TicketBy; branch: string; sha: string; into?: string }
   | { kind: 'moved'; id: string; at: number; by: TicketBy; stage: TicketStage; reason?: string }
   /** T77: a lane given or changed after the ticket was filed. */
   | { kind: 'laned'; id: string; at: number; by: TicketBy; lane: string }

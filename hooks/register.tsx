@@ -16,7 +16,7 @@ import { bandVisibility } from './band-visibility.ts'
 import { backgroundHeard, callEnded, callStarted, classify, loopEnded, turnEnded, turnStarted } from '../src/events.ts'
 import { ASK_SCHEMA, CLOSE_SCHEMA, readWaitKey } from '../src/decisions.ts'
 import { blankOf, carSpotBox, CELL, clashSpots, menuOf, NBSP, nextWaiting, outcomeRows, pillButtonBox, rowsOf, spacesFor, spotsOf, ticketListSpots, type TicketSpot, ticketOf, ticketPlace, ticketRows, UNSEEN, viewOf } from '../src/answering.ts'
-import { bandNote, beat, changesRepo, checkStore, clearContextReading, closeAsk, compactState, compactTurn, contextForBand, crewDid, dropScratch, feedbackSaid, fileAsk, finishCall, gitWriteEnded, gitWriteStarted, holdPress, landingsForYard, liveYard, loggedTests, minute, partyOn, partyStart, partyStop, partyTick, noteSeen, noteShown, pendingPress, personWaits, pressCompact, readCrew, readUsage, refresh, repoForYard, snap, snapInboxNote, ticketBriefingNote, ticketCall, ticketCommand, ticketPromptNote, noteGitWrite, nudgeNotes, turnWatchStart, waitNudge, watchCall, switchOnFirst, ticketsSwitched, titled, undoPress } from './live.ts'
+import { bandNote, beat, briefly, changesRepo, checkStore, clearContextReading, closeAsk, compactState, compactTurn, contextForBand, crewDid, dropScratch, ensureIdentity, feedbackSaid, fileAsk, finishCall, gitWriteEnded, gitWriteStarted, holdPress, isNamed, keepsRecord, landingsForYard, liveYard, loggedTests, minute, partyOn, partyStart, partyStop, partyTick, noteFolder, noteSeen, noteShown, pendingPress, personWaits, pressCompact, readCrew, readUsage, refresh, repoForYard, snap, snapInboxNote, ticketBriefingNote, ticketCall, ticketCommand, ticketPromptNote, noteGitWrite, nudgeNotes, turnWatchStart, waitNudge, watchCall, switchOnFirst, ticketsSwitched, titled, undoPress } from './live.ts'
 import { BAND_ROWS, commandOf, HOLD_MS, isClosedAsk, type BandRow } from '../src/tickets.ts'
 import { isQuietPress } from '../src/quiet.ts'
 import { crewPaneFor, enterPane, foldedTicketsFor, hearCalls, hearMotion, logPaneFor, mayShareProjectSeats, motionClock, nextMotionWake, paneFor, paneTime, replayForTickets, slotWidth, ticketsPaneFor, watchMotion } from './picture.ts'
@@ -28,7 +28,7 @@ import type { Yard } from '../types/yard.ts'
 import type { Ticket } from '../types/tickets.ts'
 import { ticketButtons, ticketSelection, unseen } from './ticket-buttons.ts'
 import { nativeTicketFacts, textColumns, ticketFactsLine, ticketFactsRoom, ticketFactsRuns } from './ticket-facts-line.ts'
-import { endTicketDetailRow, hoverOutside, nativeCardBox, outsideTicketOverlay, packTicketSheet, paintPaneArt, paintTicketCard, placeCrewList, placeSheetOverlay, placeTallTicketCard, placeTicketList, placeTicketOverlay, softRows, tallControls, ticketControls, ticketDetailLines, ticketDetailsFor, ticketDetailsOf, ticketOverlayRows, wrapTicketDetailLine, type TicketCardPlan, type TicketPicture } from './ticket-details.ts'
+import { endTicketDetailRow, hoverOutside, nativeCardBox, outsideTicketOverlay, packTicketSheet, paintPaneArt, paintTicketCard, placeCrewList, placeSheetOverlay, placeTallTicketCard, placeTicketList, placeTicketOverlay, softRows, tallControls, ticketControls, ticketDetailLines, ticketDetailsFor, ticketDetailsOf, ticketOverlayRows, wrapTicketDetailLine, type ListPage, type TicketCardPlan, type TicketPicture } from './ticket-details.ts'
 import { branchSignalTitle } from '../src/yard-branches.ts'
 import { crewStopText } from '../src/layout/crew.ts'
 import { crewBlock, wrapCrewLine } from '../src/layout/crew-list.ts'
@@ -79,13 +79,22 @@ async function openTickets($: EngineInterface): Promise<void> {
   } catch {}
 }
 
-type TabUpdates = { last?: string; pending: Promise<void> }
+type TabUpdates = {
+  last?: string; pending: Promise<void>
+  /** T560: after a /clear the tabs stay as the person left them: the next look only notes what stands, or every look until the chat has its id back. */
+  keep?: 'once' | 'named'
+}
 
 function updateTabs($: EngineInterface, state: TabUpdates, force = false): Promise<void> {
   const update = state.pending.then(async () => {
     const tabs = guideTabs()
     if (!tabs) return
     const key = JSON.stringify(tabs)
+    if (!force && state.keep !== undefined) {
+      if (state.keep === 'once' || isNamed()) state.keep = undefined
+      state.last = key
+      return
+    }
     if (!force && key === state.last) return
     if (!tabs.managed && tabs.crew && tabs.tickets) {
       await openTickets($)
@@ -108,6 +117,119 @@ function updateTabs($: EngineInterface, state: TabUpdates, force = false): Promi
   })
   state.pending = update.catch(() => undefined)
   return state.pending
+}
+
+/** The chat this module runs in: its clocks, its tabs, and what session.start said about it. */
+type Run = {
+  moves: boolean; opensOnStart: boolean; snaps: boolean; isInteractive: boolean
+  heartbeat: Clock; storePoll: Clock; minuteClock: Clock; partyClock: Clock
+  tabs: TabUpdates
+  stop?: () => void
+  /** T560: set by a /clear or an in-process resume, until the mod starts again; it settles once the old session's end is written. */
+  goesOn?: Promise<void>
+  /** The app can write the new conversation's id late: the chat's next turns look for its name again. */
+  seeksName?: true
+}
+type Clock = ReturnType<typeof recurringTimer>
+
+/** Starts the mod in this chat. `goesOn`: the same chat after a /clear, whose pane stays as the person left it. */
+async function startUp($: EngineInterface, run: Run, goesOn = false): Promise<void> {
+  run.stop?.()
+  let active = true
+  run.stop = () => {
+    active = false
+    clearIdleTurn($)
+    run.heartbeat.stop()
+    run.storePoll.stop()
+    run.minuteClock.stop()
+    partyStop(); run.partyClock.stop()
+    endPaneWakes()
+    watchMotion(undefined)
+  }
+  const opens = run.opensOnStart && run.isInteractive
+  void refresh($, true, run.isInteractive).then(async () => {
+    if (!active || !run.isInteractive) return
+    await firstSetup($)
+    if (active && opens) await updateTabs($, run.tabs)
+  }).catch(() => undefined)
+  startPaneWakes()
+  if (!goesOn) clearPane?.()
+  watchMotion(async () => {
+    const now = await pictureNow($)
+    if (!active) return
+    const wakeNext = nextMotionWake(now)
+    if (wakeNext!==undefined) wake($,wakeNext)
+    try { $.ui.invalidate('ui.render') } catch {}
+  },run.moves)
+  try {
+    await $.command.register({ name: 'clawd', description: mod.commandDescription })
+  } catch {}
+  // The ask and close tools, in every session: a chat files a decision for the person as a signal.
+  try {
+    await $.tool.register({
+      name: 'ask',
+      description: askToolV2,
+      inputSchema: ASK_SCHEMA,
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'close',
+      description: 'Close or withdraw a decision filed with the Oh My Clawd ask tool that no longer needs the person: withdrawn, answered in chat, merged, superseded. Give its id and a short reason.',
+      inputSchema: CLOSE_SCHEMA,
+      isDeferred: false,
+    })
+  } catch {}
+  // Backlog 27: any chat saves a snap of its pane with the person's words; deferred, so it costs a chat nothing until used.
+  if (run.snaps) {
+    try {
+      await $.tool.register({
+        name: 'snap',
+        description: snapWords.toolDescription,
+        inputSchema: { type: 'object', properties: { remark: { type: 'string', description: snapWords.remarkDescription } } },
+        isDeferred: true,
+      })
+    } catch {}
+  }
+  if (!active) return
+  run.heartbeat.start(tick => $.clock.every(BEAT_MS, tick), () => beat($))
+  run.storePoll.start(tick => $.clock.every(storeCheckMs, tick), async () => {
+    await checkStore($, true)
+    if (active && opens) await updateTabs($, run.tabs)
+    // T460: read the Yard after the clock, so a fresher one heard meanwhile is not replaced by an older one.
+    const now = await pictureNow($)
+    const yard = liveYard()
+    if (active && yard) hearMotion(yard, now)
+  })
+  run.minuteClock.start(tick => $.clock.every(minuteMs, tick), () => minute($))
+  void readUsage($, undefined)
+  void beat($)
+}
+
+/**
+ * T560: after a /clear or an in-process resume the process goes on under a new session id and no session.start fires.
+ * The first event of the new conversation starts the mod again; a chat that really ended has no `goesOn`.
+ */
+async function goOn($: EngineInterface, run: Run): Promise<void> {
+  const ending = run.goesOn
+  if (ending === undefined) return
+  await ending
+  if (run.goesOn !== ending) return
+  run.goesOn = undefined
+  await startUp($, run, true).catch(() => undefined)
+  run.seeksName = true
+}
+
+function seekName($: EngineInterface, run: Run): void {
+  if (!run.seeksName) return
+  if (isNamed()) run.seeksName = undefined
+  else void ensureIdentity($).catch(() => undefined)
+}
+
+async function endChat($: EngineInterface, goesOn: boolean): Promise<void> {
+  try {
+    await noteEnded($)
+    if (!goesOn) await dropScratch($)
+  } catch {}
 }
 
 /** Backlog 27: after a camera press, what stands in the camera's place, and until when. */
@@ -657,80 +779,15 @@ export const register: Register = (on, options) => {
   const replayState = createReplayState('oh-my-clawd', ['oh-my-clawd', TICKETS_PANE, CREW_PANE])
   registerPanes(on,pixelsPerColumn,moves,snaps,fixture === undefined ? liveYard : () => fixture, sharedLog, replayState)
   const tabUpdates: TabUpdates = { pending: Promise.resolve() }
-  let stopSession: (() => void) | undefined
-  const heartbeat = recurringTimer(), storePoll = recurringTimer(), minuteClock = recurringTimer(), partyClock = recurringTimer()
+  const partyClock = recurringTimer()
+  const run: Run = { moves, opensOnStart, snaps, isInteractive: true, tabs: tabUpdates,
+    heartbeat: recurringTimer(), storePoll: recurringTimer(), minuteClock: recurringTimer(), partyClock }
 
   on('session.start', async ($, e, next) => {
-    stopSession?.()
-    tabUpdates.last = undefined
-    let active = true
-    stopSession = () => {
-      active = false
-      clearIdleTurn($)
-      heartbeat.stop()
-      storePoll.stop()
-      minuteClock.stop()
-      partyStop(); partyClock.stop()
-      endPaneWakes()
-      watchMotion(undefined)
-    }
-    const opens = opensOnStart && e.isInteractive !== false
-    void refresh($, true, e.isInteractive !== false).then(async () => {
-      if (!active || e.isInteractive === false) return
-      await firstSetup($)
-      if (active && opens) await updateTabs($, tabUpdates)
-    }).catch(() => undefined)
-    startPaneWakes()
-    clearPane?.()
-    watchMotion(async () => {
-      const now = await pictureNow($)
-      if (!active) return
-      const wakeNext = nextMotionWake(now)
-      if (wakeNext!==undefined) wake($,wakeNext)
-      try { $.ui.invalidate('ui.render') } catch {}
-    },moves)
-    try {
-      await $.command.register({ name: 'clawd', description: mod.commandDescription })
-    } catch {}
-    // The ask and close tools, in every session: a chat files a decision for the person as a signal.
-    try {
-      await $.tool.register({
-        name: 'ask',
-        description: askToolV2,
-        inputSchema: ASK_SCHEMA,
-        isDeferred: false,
-      })
-      await $.tool.register({
-        name: 'close',
-        description: 'Close or withdraw a decision filed with the Oh My Clawd ask tool that no longer needs the person: withdrawn, answered in chat, merged, superseded. Give its id and a short reason.',
-        inputSchema: CLOSE_SCHEMA,
-        isDeferred: false,
-      })
-    } catch {}
-    // Backlog 27: any chat saves a snap of its pane with the person's words; deferred, so it costs a chat nothing until used.
-    if (snaps) {
-      try {
-        await $.tool.register({
-          name: 'snap',
-          description: snapWords.toolDescription,
-          inputSchema: { type: 'object', properties: { remark: { type: 'string', description: snapWords.remarkDescription } } },
-          isDeferred: true,
-        })
-      } catch {}
-    }
-    if (!active) return next(e)
-    heartbeat.start(tick => $.clock.every(BEAT_MS, tick), () => beat($))
-    storePoll.start(tick => $.clock.every(storeCheckMs, tick), async () => {
-      await checkStore($, true)
-      if (active && opens) await updateTabs($, tabUpdates)
-      // T460: read the Yard after the clock, so a fresher one heard meanwhile is not replaced by an older one.
-      const now = await pictureNow($)
-      const yard = liveYard()
-      if (active && yard) hearMotion(yard, now)
-    })
-    minuteClock.start(tick => $.clock.every(minuteMs, tick), () => minute($))
-    void readUsage($, undefined)
-    void beat($)
+    run.goesOn = run.seeksName = undefined
+    run.tabs.last = run.tabs.keep = undefined
+    run.isInteractive = e.isInteractive !== false
+    await startUp($, run)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -744,18 +801,20 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('session.end', async ($, e, next) => {
-    stopSession?.()
-    stopSession = undefined
-    try {
-      await noteEnded($)
-      await dropScratch($)
-    } catch {}
+    run.stop?.()
+    run.stop = undefined
+    const goesOn = e.reason === 'clear' || e.reason === 'resume'
+    if (goesOn && tabUpdates.last !== undefined) tabUpdates.keep = isNamed() ? 'named' : 'once'
+    const ending = endChat($, goesOn)
+    run.goesOn = goesOn ? ending : undefined
+    await ending
     return next(e)
   }).catch(($, e, next) => next(e))
 
   // This chat's sidebar title, so the yardmaster panel and other chats name it as the sidebar does.
   on('classic.SessionStart', async ($, e, next) => {
     titled((e as { session_title?: unknown }).session_title, (e as { transcript_path?: unknown }).transcript_path)
+    void goOn($, run)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -768,21 +827,25 @@ export const register: Register = (on, options) => {
   // A hook, not a chat that polls: it costs nothing while nobody snaps.
   on('prompt.submit', async ($, e, next) => {
     clearIdleTurn($)
+    void goOn($, run)
     if (e.command !== undefined || (e.origin.kind !== 'composer' && e.origin.kind !== 'bridge')) return next(e)
+    await noteFolder($)
     const waits = await personWaits($)
     // Hidden lines beside the person's message: new snaps (for the Director), and what was answered while the orchestrator was away.
-    const lines = [...(await Promise.all([snaps ? snapInboxNote($) : undefined, ticketBriefingNote($), logDigestNote($)])).filter((line): line is string => line !== undefined), ...(waits.notes ?? []), ...nudgeNotes()]
+    // Before this folder's first read they wait for the next message.
+    const told = waits.isUnread ? [] : await Promise.all([snaps ? snapInboxNote($) : undefined, ticketBriefingNote($), logDigestNote($)])
+    const lines = [...told.filter((line): line is string => line !== undefined), ...(waits.notes ?? []), ...nudgeNotes()]
     return next(lines.length === 0 ? e : { ...e, context: [...(e.context ?? []), ...lines] })
   }).catch(($, e, next) => next(e))
 
   // Add the session rules only when this chat has ticket or guided set-up instructions.
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
-    const text = await ticketPromptNote($)
-    if (text === undefined) return composed
+    const note = await ticketPromptNote($)
+    if (note === undefined) return composed
     return { ...composed, sections: [...composed.sections,
-      { id: 'oh-my-clawd:rules', text: rulesText(liveYard()?.setup?.approvals), scope: 'session' },
-      { id: 'oh-my-clawd:tickets', text, scope: 'session' },
+      { id: 'oh-my-clawd:rules', text: rulesText(note.approvals), scope: 'session' },
+      { id: 'oh-my-clawd:tickets', text: note.text, scope: 'session' },
     ] }
   }).catch(($, e, next) => next(e))
 
@@ -858,7 +921,10 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined) {
       compactTurn(true)
       clearIdleTurn($)
+      void goOn($, run)
+      seekName($, run)
       turnWatchStart()
+      await noteFolder($)
       // A message of the person's counts as their use; a background task reporting back does not.
       const byPerson = e.text !== '' && !e.text.trimStart().startsWith('<')
       await crewDid($, (crew, now) => backgroundHeard(turnStarted(crew, now, byPerson), e.text))
@@ -873,6 +939,7 @@ export const register: Register = (on, options) => {
     const id = e.tool_use_id
     const input = e as unknown as Record<string, unknown>
     const seen = classify(e.tool, input)
+    await noteFolder($, e.agentId)
     await crewDid($, (crew, now) => callStarted(crew.testRuns === undefined ? { ...crew, testRuns: loggedTests(now) } : crew, id, e.agentId, seen, now, { tool: e.tool, input }))
     try { await watchCall($, e.tool, input, id, e.agentId) } catch {}
     // T460: the Yard is read after the clock, as on the storePoll tick.
@@ -887,16 +954,18 @@ export const register: Register = (on, options) => {
         try { $.ui.invalidate('ui.render') } catch {}
       })
       done = await next(e)
-      if (done?.isError !== true && done?.deny === undefined && isGitWrite(e.tool, input)) await noteGitWrite($)
+      await noteFolder($, e.agentId)
+      if (done?.isError !== true && done?.deny === undefined && isGitWrite(e.tool, input)) await briefly($, () => noteGitWrite($, e.agentId))
       return done
     } finally {
       endQuestion?.()
-      try { if (writesGit) await gitWriteEnded($) } catch {}
+      try { if (writesGit) await gitWriteEnded($, e.agentId) } catch {}
       await crewDid($, (crew, now) => {
         if (e.agentId === undefined && crew.context === undefined) void readUsage($, undefined)
         return callEnded(crew, id, now, done?.isError === true, done?.deny === undefined ? done?.result : undefined)
       })
-      try { await finishCall($, e.tool, input, id, e.agentId, done?.isError === true, done === undefined || done.deny !== undefined, done?.result) } catch {}
+      const finish = () => finishCall($, e.tool, input, id, e.agentId, done?.isError === true, done === undefined || done.deny !== undefined, done?.result)
+      try { await (keepsRecord(e.tool, input) ? finish() : briefly($, finish)) } catch {}
       if (seen.family === 'agents') void readCrew($)
       if (changesRepo(e.tool)) void refresh($)
     }
@@ -904,6 +973,7 @@ export const register: Register = (on, options) => {
 
   on('agent.spawn', async ($, e, next) => {
     const launched = await next(e)
+    if (launched?.agentId) await noteFolder($, launched.agentId)
     if (e.tool_use_id && launched?.agentId) {
       try { await helperLaunchReceipt($, e.tool_use_id, launched.agentId) } catch {}
     }
@@ -917,8 +987,10 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'mcp__oh-my-clawd__snap' }, async ($, e) => ({ result: snaps ? (await snap($, 'tool', remarkOf(e))).said : snapWords.off }))
 
   on('turn.complete', async ($, e, next) => {
+    await noteFolder($, e.agentId)
     if (e.agentId === undefined) {
       compactTurn(false)
+      seekName($, run)
       void beginIdleTurn($)
       // An API error or a refusal ends the turn failed; the person's interrupt does not.
       const reason: string | undefined = (e as { reason?: string }).reason
@@ -1532,9 +1604,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const droppedPick = chosen === undefined && pressedCar.id !== undefined
     if (droppedPick) {
       // A dropped pick loses its pill, not the list that is open beside it.
-      const list = pressedCar.list
-      pressedCar.select()
-      if (list !== undefined) pressedCar.toggleList(list)
+      pressedCar.select(undefined, false, pressedCar.list)
     }
     const listBoard = !!yard.tickets?.isOn
     // T549: under the board's width the side board stands in, and no Small/Full pill is drawn.
@@ -1606,6 +1676,11 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     const toggleList = (key: string) => () => {
       if (pressedCar.list !== key || listOverlay) pressedCar.toggleList(key)
       listSeats = undefined
+      redraw()
+    }
+    // T558: the last row of a cut list shows the list's next page, as the Yard's "+N more" does its questions.
+    const pageList = (key: string, next?: ListPage) => () => {
+      pressedCar.pageList(key, next)
       redraw()
     }
     // The pressed car in words, with the answers to what it waits on (held four seconds with Undo, as everywhere).
@@ -1774,10 +1849,10 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
       // Each id takes its own car's ink (src/draw/index.ts paintSmallCar).
       const inkOf = (t: Ticket) => { const state = ticketCarState(yard, t); return state ? neonInk[state] : neonLaneColor(ticketLaneIndex(yard, t)) }
       // One row fits a single ticket. Longer lists need at least one ticket and the remaining count.
-      const placed = open ? placeTicketList(anchor, list, cell, pane, obstacles, inkOf)
+      const placed = open ? placeTicketList(anchor, list, cell, pane, obstacles, inkOf, pressedCar.page)
         : placeTicketList(anchor, list.slice(0, 2), cell, pane, obstacles)
-      if (checksFit && !placed?.rows.some(row => row.ticket !== undefined)) return undefined
-      return placed && { ...placed, lane: ticketLaneIndex(yard, list[0]!) }
+      if (!placed?.rows.some(row => row.ticket !== undefined)) return undefined
+      return { ...placed, lane: ticketLaneIndex(yard, list[0]!) }
     }
     // A clipped count keeps its open list until it returns. A missing count closes it.
     const listOverlay = pressedCar.list === undefined || !listBoard ? undefined : (() => {
@@ -1896,9 +1971,12 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
                 {unseen(Button, row.key, pressNames.ticket(ticketNameOf(row.ticket)), NBSP.repeat(spacesFor(rowWidth * cell.width)), select(row.ticket, false, pressedCar.list))}
               </Box>
             </Box>
-          ) : (
+          ) : row.more === undefined ? null : (
             <Box key="list-more" position="absolute" top={1 + index} left={inset} width={rowWidth} height={1} flexShrink={0}>
-              <Text key={row.key}>{row.text}</Text>
+              <Text>{row.text}</Text>
+              <Box position="absolute" top={0} left={0}>
+                {unseen(Button, row.key, row.more.next ? pressNames.list : row.text, NBSP.repeat(spacesFor(rowWidth * cell.width)), pageList(pressedCar.list!, row.more.next))}
+              </Box>
             </Box>
           ))}
         </Box>
@@ -2033,9 +2111,7 @@ export function registerPanes(on:Parameters<Register>[0], pixelsPerColumn:number
     // choice and redraw once; with nothing chosen this branch cannot run again, so it cannot loop.
     if (pressedCar.id !== undefined || pressedCar.details) {
       // The pick and its Details go; an open list stays, to show again when the read recovers (T326).
-      const list = pressedCar.list
-      pressedCar.select()
-      if (list !== undefined) pressedCar.toggleList(list)
+      pressedCar.select(undefined, false, pressedCar.list)
       try { $.ui.invalidate('ui.render') } catch {}
     }
     const { tree, stale } = recoverPicture(TICKETS_PANE, e.surface, e.props)

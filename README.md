@@ -26,13 +26,13 @@ One promise before we go on. Oh My Clawd watches, and it passes your answers to 
 
 ## Install
 
-It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.347 on macOS, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories.
+It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.347 on macOS, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories. Merge checks need Git 2.38 or newer.
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**. Click **Add marketplace**, enter `oh-my-clawd/oh-my-clawd`, then click **Add plugin**.
 
 **Terminal.** Run `claude plugin install oh-my-clawd --marketplace oh-my-clawd/oh-my-clawd`. The pictures still show only in the desktop app.
 
-Start a new chat in a Git repository and the pane opens by itself. Type `/clawd` to open it by hand; the first time, that also turns tickets on. Only chats in the Claude desktop app can save tickets, questions and set-up choices because saving needs a desktop session ID.
+Start a new chat in a Git repository and the pane opens by itself. Type `/clawd` to open it by hand; once you have answered or skipped the guided start, the first time you type it also turns tickets on. Only chats in the Claude desktop app can save tickets, questions and set-up choices because saving needs a desktop session ID.
 
 When Claude asks for permission to run something, that prompt shows only in its own chat. The band doesn't list it.
 
@@ -40,7 +40,7 @@ For chat titles and answer delivery checks that read transcripts, Claude Code ne
 
 ## First run
 
-The first chat in a new project asks **Want the guided start?** Choose **Skip** to carry on without the guide. Choose **Guide me** and the band asks **Who leads this project?** Pick **Director** or **Conductor**. The chat asks **What are we building?** and **What do we call it?** It helps you choose a folder and set up Git if needed.
+The first chat in a new project asks **Want the guided start?** Choose **Skip** to carry on without the guide. To stop it later, tell that chat to skip the guide. Choose **Guide me** and the band asks **Who leads this project?** Pick **Director** or **Conductor**. The chat asks **What are we building?** and **What do we call it?** It helps you choose a folder and set up Git if needed.
 
 The chat suggests lanes and the band asks **Assemble this crew?** Choose **Assemble** and this chat starts a lead chat for each lane and a Scribe chat. Choose **Change it** to say who should join. The chat proposes the first tickets for your approval. For **How do changes reach users?**, choose **Nothing yet** or **Type it** to enter a command.
 

@@ -1,5 +1,6 @@
 import type { TicketWorkers } from '../types/tickets.ts'
 import type { Actor, Yard } from '../types/yard.ts'
+import { isFinished } from './activity.ts'
 import { seatSteeringChat } from './ticket-replay.ts'
 import { helperHop, moveTimes } from './words.ts'
 
@@ -46,7 +47,9 @@ export function createHelperHops() {
       if (replay?.leaveAt !== undefined) leaving.push(seat)
       else if (working(roster.get(id) ?? rider.actor) || roofs?.has(actor.id)) next.set(actor.id, seat)
     }
-    for (const id of returned.keys()) if (!roster.has(id) || next.has(id)) returned.delete(id)
+    // T556: a finished helper is home only while its crossing plays, its happy second included.
+    const staysHome = (id: string) => roster.has(id) && !isFinished(roster.get(id)!)
+    for (const id of returned.keys()) if (!staysHome(id) || next.has(id)) returned.delete(id)
     const retained = new Set([...roster.keys(), ...next.keys(), ...leaving.map(seat => seat.actor.id)])
     for (const id of managed) if (!retained.has(id)) managed.delete(id)
     for (const id of edges.keys()) if (!retained.has(id) && !crossings.some(c => c.actor.id === id)) edges.delete(id)
@@ -59,7 +62,7 @@ export function createHelperHops() {
       ]
       for (const change of changes) {
         const id = change.actor.id
-        if (change.to === 'crew' && roster.has(id)) returned.set(id, roster.get(id)!)
+        if (change.to === 'crew' && staysHome(id)) returned.set(id, roster.get(id)!)
         if (!motion) continue
         managed.add(id)
         // A change that reverses while still waiting never left its seat.

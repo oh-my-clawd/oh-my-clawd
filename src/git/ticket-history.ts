@@ -1,4 +1,4 @@
-import { isReleaseTag, millisecondsPerSecond, ticketHistoryGrep, ticketHistoryLimits, ticketIdsInBranch, ticketIdsInRelease, ticketIdsInSubject, ticketReleaseSubject, ticketRevertSubject, ticketRevertTarget } from '../words.ts'
+import { branchesInMerge, isReleaseTag, millisecondsPerSecond, ticketHistoryGrep, ticketHistoryLimits, ticketIdsInBranch, ticketIdsInRelease, ticketIdsInSubject, ticketReleaseSubject, ticketRevertSubject, ticketRevertTarget } from '../words.ts'
 import type { RefRow } from './parse.ts'
 import type { Cache, GitRead } from './read.ts'
 import { tryGit, type Git } from './run.ts'
@@ -10,6 +10,10 @@ export type TicketHistory = {
   tagged: TaggedTips
   covered: ReadonlySet<string>
   reverted?: ReadonlySet<string>
+  /** Every commit the walk found on the trunk, local or remote. */
+  trunk?: Pick<ReadonlySet<string>, 'has'>
+  /** The trunk's merge commits by the branch their subject names, newest first. */
+  merges?: ReadonlyMap<string, readonly { sha: string; at: number }[]>
 }
 
 type Commit = { sha: string; at: number; subject: string; body: string }
@@ -157,7 +161,13 @@ function historyOf(trunk: Walk, side: Walk | undefined, open: OpenTips, releases
       else rows.push(fact)
     }
   }
-  return { commits, tagged, covered: new Set(parents.keys()), reverted }
+  const merges = new Map<string, { sha: string; at: number }[]>()
+  for (const { sha, at, subject } of trunk.commits) if (!reverted.has(sha)) for (const branch of branchesInMerge(subject)) {
+    const rows = merges.get(branch)
+    if (rows === undefined) merges.set(branch, [{ sha, at }])
+    else rows.push({ sha, at })
+  }
+  return { commits, tagged, covered: new Set(parents.keys()), reverted, trunk: trunk.parents, merges }
 }
 
 export function cachedTicketHistory(cache: Cache | undefined, read: GitRead): TicketHistory | undefined {

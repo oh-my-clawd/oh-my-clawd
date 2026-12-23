@@ -39,6 +39,10 @@ async function newestWrite(io: Io, path: string, files: readonly string[]): Prom
 }
 /** Branch pairs put through merge-tree per refresh, beyond those already known. */
 const MOST_PAIR_MERGES = 12
+/** Deleted branches' tips tested against each new trunk commit. */
+const MOST_GONE_TIPS = 8
+/** Files named to the log that finds a squash merge's commit, within the command-line limit. */
+const MOST_LANDED_FILES = 100
 /** On a refresh the fingerprint set off, only pairs touching a branch that moved, and at most this many; the heartbeat does the rest. */
 const MOST_PAIR_MERGES_QUICK = 2
 
@@ -85,7 +89,8 @@ export type LaneRead = {
 
 export type Stack = { top: string; base: string; isSame?: boolean }
 type BranchTip = { name: string; sha: string; at: number; lane?: number }
-export type MergedTip = BranchTip & { wasOpen: boolean }
+/** `into`: the trunk commit that holds a squash or rebase merge's work, where the tip itself is not on the trunk. */
+export type MergedTip = BranchTip & { wasOpen: boolean; into?: string }
 
 export type GitRead = {
   ok: true
@@ -99,6 +104,8 @@ export type GitRead = {
   /** The ref everything is measured against: the remote's trunk where there is one. */
   trunkRef: string
   trunkSha: string
+  /** The local trunk's commit where it holds unpushed work on top of the remote's: merged work is on it already. */
+  localTrunkSha?: string
   here: { path: string; status: Status }
   refs: RefRow[]
   specs: TrackSpec[]
@@ -112,10 +119,12 @@ export type GitRead = {
   branches: BranchRead[]
   /** Branches merged into the trunk, counted. */
   mergedCount: number
-  /** T180: local branches that hold nothing new: every commit on the trunk, or only merges of it. Not checked out anywhere. */
+  /** T180: local branches that hold nothing new: every commit on the trunk, its work there by a squash or rebase merge, or only merges of it. Not checked out anywhere. */
   spent?: string[]
   branchCount?: number
   unreleased?: MergedTip[]
+  /** Branch tips a squash or rebase merge put on the trunk, each with the trunk commit that holds the work. */
+  landed?: ReadonlyMap<string, string>
   worktrees: TreeRead[]
   stacks: Stack[]
   clashes: Clash[]
@@ -125,6 +134,8 @@ export type GitRead = {
   localAheadOfRemote?: number
   /** The config names a remote. */
   hasRemote: boolean
+  /** The repository's config names a merge driver, so no merge is tested. */
+  isMergeDriven?: true
   fetchedAt?: number
   unknowns: string[]
   /** A cold read with optional data missing is retried even if no ref moves. */
@@ -134,6 +145,9 @@ export type GitRead = {
 }
 
 export type ReadFailed = { ok: false; why: string; fingerprint: string; processes: number; noBranch?: true; empty?: true; outside?: true; gone?: true }
+
+type Counts = Map<string, { ahead: number; behind: number }>
+type Counted = { key: string; map: Counts }
 
 /** What is kept between refreshes, keyed by commit ids. One per repository folder. */
 export type Cache = {
@@ -150,15 +164,27 @@ export type Cache = {
   ticketHistory?: TicketHistoryCache
   /** The open branches' commits at the last read, to tell which moved. */
   shas?: Set<string>
-  aheadBehind?: { key: string; map: Map<string, { ahead: number; behind: number }> }
+  aheadBehind?: Counted
+  /** The same counts from the local trunk, read only while it is ahead of the remote's. */
+  localAheadBehind?: Counted
+  /** Squash and rebase merges found, by tip; the ticket log keeps them for the next chat. */
+  landed: Map<string, string>
+  /** Trunk and tip pairs of deleted branches already judged, with the landing commit found, if any. */
+  judged: Map<string, string | undefined>
+  /** Each trunk commit's tree. */
+  trees: Map<string, Promise<string | undefined>>
+  /** The landing commits last found on the trunk. */
+  onTrunk?: { key: string; shas: Set<string> }
   /** T348: the local trunk's committed track file, by its commit; no `found` means the trunk has none. */
   trunkTracks?: { sha: string; found?: { raw: string; file: string } }
+  /** T554: this git has no `merge-tree --write-tree`; not asked again. */
+  noMergeTree?: true
   last?: { fingerprint: string; at: number; read: GitRead | ReadFailed }
 }
 
-export const newCache = (): Cache => ({ files: new Map(), merges: new Map(), dirt: new Map(), counts: new Map(), ancestors: new Map(), independent: new Map(), forkDates: new Map(), openTips: new Map(), releaseRefs: new Map() })
+export const newCache = (): Cache => ({ files: new Map(), merges: new Map(), dirt: new Map(), counts: new Map(), ancestors: new Map(), independent: new Map(), forkDates: new Map(), openTips: new Map(), releaseRefs: new Map(), landed: new Map(), judged: new Map(), trees: new Map() })
 
-const slash = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '')
+export const slash = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '')
 const samePath = (a: string, b: string): boolean => foldPath(slash(a)) === foldPath(slash(b))
 
 /** #10: whether `path` is one of `roots` or lies under one, so the mod never writes into a repository it watches. */
@@ -190,13 +216,14 @@ export async function ancestorsOf(io: Pick<Io, 'git'>, cwd: string, cache: Cache
   return new Map(await inParallel([...new Set(tips)], WIDTH, async tip => [tip, await ancestor(io, cwd, cache, tip, base)] as const))
 }
 
-async function forkDates(io: Io, cwd: string, cache: Cache, trunk: RefRow, branches: BranchRead[], refs: RefRow[]) {
+async function forkDates(io: Io, cwd: string, cache: Cache, baseOf: (branch: BranchRead) => { row: RefRow; behind: number }, branches: BranchRead[], refs: RefRow[]) {
   const dates = new Map(refs.filter(ref => ref.kind !== 'tag' && ref.at > 0).map(ref => [ref.sha, ref.at]))
   const missing = new Map<string, string>()
   const open = branches.filter(b => b.ahead > 0)
   await inParallel(open, WIDTH, async branch => {
+    const { row: trunk, behind } = baseOf(branch)
     const key = `${trunk.sha}:${branch.sha}`
-    if (branch.behind === 0) {
+    if (behind === 0) {
       if (trunk.at > 0) branch.mergeBaseAt = trunk.at
       return
     }
@@ -219,7 +246,7 @@ async function forkDates(io: Io, cwd: string, cache: Cache, trunk: RefRow, branc
     if (at !== undefined) cache.forkDates.set(key, at)
   }
   for (const branch of open) {
-    const key = `${trunk.sha}:${branch.sha}`
+    const key = `${baseOf(branch).row.sha}:${branch.sha}`
     const at = cache.forkDates.get(key)
     if (at !== undefined) branch.mergeBaseAt = at
   }
@@ -229,7 +256,7 @@ type DeletedTipGit = (argv: readonly string[], cwd: string, forgetTip: () => voi
 
 /** Retained refs are proven by ahead/behind, deleted refs by their last observed tip.
  * A release must contain the tip. A newer tag date alone says nothing about it. */
-async function unreleasedTips(io: Io, cwd: string, cache: Cache, trunk: string, branches: BranchRead[],
+async function unreleasedTips(io: Io, cwd: string, cache: Cache, trunks: readonly string[], landed: ReadonlyMap<string, string>, branches: BranchRead[],
   candidates: { row: RefRow; name: string }[], abOf: (ref: string) => { ahead: number } | undefined,
   specs: TrackSpec[], lanes: LaneRead[], deletedTipGit: DeletedTipGit): Promise<MergedTip[]> {
   const names = new Set(candidates.map(one => one.name))
@@ -239,7 +266,8 @@ async function unreleasedTips(io: Io, cwd: string, cache: Cache, trunk: string, 
     if (abOf(row.ref)?.ahead !== 0) return []
     const previous = cache.openTips.get(name)
     const index = laneByName(specs, name)
-    return [{ name, sha: row.sha, at: row.at, lane: previous?.lane ?? (index < 0 ? undefined : index), ref: row.ref, wasOpen: previous?.sha === row.sha }]
+    const into = landed.get(row.sha)
+    return [{ name, sha: row.sha, at: row.at, lane: previous?.lane ?? (index < 0 ? undefined : index), ref: row.ref, wasOpen: into !== undefined || previous?.sha === row.sha, into }]
   })
   const tagForLane = (lane: number | undefined) => lane === undefined ? undefined : lanes[lane]?.live
   const byTag = Map.groupBy(retained, branch => tagForLane(branch.lane)?.sha)
@@ -251,24 +279,29 @@ async function unreleasedTips(io: Io, cwd: string, cache: Cache, trunk: string, 
       if (ran?.exitCode === 0) cache.releaseRefs.set(key, new Set(linesOf(ran.stdout)))
     }
     const refs = cache.releaseRefs.get(key)
-    return refs === undefined ? [] : tips.filter(b => refs.has(b.ref))
+    if (refs === undefined) return []
+    const waiting = await inParallel(tips, WIDTH, async b => b.into === undefined ? refs.has(b.ref) : await ancestor(io, cwd, cache, b.into, tag) === false)
+    return tips.filter((_, i) => waiting[i])
   })
   const deleted = await inParallel([...cache.openTips.values()].filter(b => !names.has(b.name)), WIDTH, async b => {
     const forgetTip = () => cache.openTips.delete(b.name)
     const savedTip: Pick<Io, 'git'> = { git: (argv, cwd) => deletedTipGit(argv, cwd, forgetTip) }
     const tag = tagForLane(b.lane)
-    const released = tag ? await ancestor(savedTip, cwd, cache, b.sha, tag.sha) : false
+    const into = landed.get(b.sha), sha = into ?? b.sha
+    const released = tag ? await ancestor(savedTip, cwd, cache, sha, tag.sha) : false
     if (released === true) {
       forgetTip()
       return undefined
     }
-    if (released !== false || await ancestor(savedTip, cwd, cache, b.sha, trunk) !== true) return undefined
-    return { name: b.name, sha: b.sha, at: b.at, lane: b.lane, wasOpen: true }
+    if (released !== false) return undefined
+    let isMerged = false
+    for (const trunk of trunks) isMerged ||= await ancestor(savedTip, cwd, cache, sha, trunk) === true
+    return isMerged ? { name: b.name, sha: b.sha, at: b.at, lane: b.lane, wasOpen: true, into } : undefined
   })
   return [
-    ...unshipped.flat().map(({name, sha, at, lane, wasOpen}) => ({name, sha, at, lane, wasOpen})),
+    ...unshipped.flat(),
     ...deleted.filter(one => one !== undefined),
-  ]
+  ].map(({name, sha, at, lane, wasOpen, into}) => ({name, sha, at, lane, wasOpen, ...(into === undefined ? {} : { into })}))
 }
 
 const missingTrackFile = (ran: GitRun): boolean => ran.exitCode === 128 && ran.stderr.startsWith("fatal: path '")
@@ -277,7 +310,7 @@ const isTrackShow = (argv: readonly string[]): boolean => argv[0] === 'show' && 
 /** Count subprocesses and remember failures even when an optional reader has no value to return. */
 function counted(io: Io, here: string) {
   let n = 0
-  const errors: { first?: string; count?: string } = {}
+  const errors: { first?: string; count?: string; merge?: true; files?: true } = {}
   const git = async (argv: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, forgetTip?: () => void) => {
     n++
     const ran = await tryGit(io, argv, cwd, env)
@@ -297,6 +330,15 @@ function counted(io: Io, here: string) {
       argv[0] === 'diff' && argv[1] === '--name-only' && ran.stderr.trimEnd() === `fatal: ${argv.at(-1)}: no merge base` ||
       argv[0] === 'merge-tree' && ran.stderr.trimEnd() === 'fatal: refusing to merge unrelated histories'
     )) return ran
+    // T554: a test merge that cannot run, or a file list whose contents a partial clone lacks, is noted and never fails the read.
+    if (argv[0] === 'merge-tree') {
+      errors.merge = true
+      return ran
+    }
+    if (argv[0] === 'diff' && /lazy fetching disabled|promisor remote/.test(ran.stderr)) {
+      errors.files = true
+      return ran
+    }
     const spread = argv[0] === 'for-each-ref' && argv[1]?.includes('%(ahead-behind:')
     if (spread && ran.exitCode === 128 && ran.stderr.includes('ahead-behind:')) return ran // Unsupported format atom on older Git.
     const why = gitFailure(ran)
@@ -305,20 +347,92 @@ function counted(io: Io, here: string) {
     return ran
   }
   const deletedTipGit: DeletedTipGit = (argv, cwd, forgetTip) => git(argv, cwd, { LC_ALL: 'C' }, forgetTip)
-  return { io: { ...io, git }, count: () => n, errors, deletedTipGit }
+  // For questions whose failure leaves something unjudged and is no read problem.
+  const quiet: Pick<Io, 'git'> = { git: (argv, cwd, env) => { n++; return tryGit(io, argv, cwd, env) } }
+  return { io: { ...io, git }, quiet, count: () => n, errors, deletedTipGit }
 }
 
 /**
  * merge-tree with its objects sent to the scratch folder, the repository's own
  * objects read as an alternate: a test merge writes nothing into the
- * repository. With no scratch folder it does not run, and the merge stays unchecked.
+ * repository. With no scratch folder, or a git too old for it, it does not run, and the merge stays unchecked.
  */
-async function mergeTree(io: Io, cwd: string, objects: string | undefined, common: string, a: string, b: string): Promise<string[] | undefined> {
-  if (objects === undefined) return undefined
+async function mergeTree(io: Pick<Io, 'git'>, cwd: string, objects: string | undefined, common: string, a: string, b: string, cache: Cache): Promise<{ files: string[]; tree?: string } | undefined> {
+  if (objects === undefined || cache.noMergeTree) return undefined
   const ran = await tryGit(io, ['merge-tree', '--write-tree', '--name-only', '-z', '--no-messages', a, b], cwd, { LC_ALL: 'C', GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${common}/objects`, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' })
+  if (ran.exitCode === 129) cache.noMergeTree = true
   const files = parseMergeTree(ran.exitCode, ran.stdout)
   // #23: exit 1 is a conflict even where git lists no file (a folder rename), never a clean merge.
-  return ran.exitCode === 1 && files?.length === 0 ? [readWords.unlistedConflict] : files
+  if (files === undefined) return undefined
+  if (ran.exitCode === 1) return { files: files.length === 0 ? [readWords.unlistedConflict] : files }
+  return { files, tree: /^[0-9a-f]{40,64}/.exec(ran.stdout)?.[0] }
+}
+
+/**
+ * git-2: a squash or rebase merge leaves the branch's own commits off the trunk. Its work is there when merging it again
+ * would change nothing. Answers with the trunk commit that brought it: the newest that touched the branch's files.
+ */
+async function landedInto(io: Pick<Io, 'git'>, cwd: string, cache: Cache, base: string, tree: string | undefined, files: readonly string[] | undefined): Promise<string | undefined> {
+  // Commits that cancel out (no file differs) merged nothing.
+  if (tree === undefined || files === undefined || files.length === 0) return undefined
+  let baseTree = cache.trees.get(base)
+  if (baseTree === undefined) {
+    baseTree = tryGit(io, ['rev-parse', '--verify', '--quiet', `${base}^{tree}`], cwd).then(ran => ran.exitCode === 0 ? ran.stdout.trim() : undefined)
+    cache.trees.set(base, baseTree)
+  }
+  if (await baseTree !== tree) return undefined
+  const ran = await tryGit(io, ['log', '--first-parent', '-1', '--format=%H', base, '--', ...files.slice(0, MOST_LANDED_FILES)], cwd, { GIT_LITERAL_PATHSPECS: '1' })
+  return /^[0-9a-f]{40,64}$/.exec(ran.stdout.trim())?.[0] ?? base
+}
+
+/** The landing commits still on a trunk: a merge undone by a reset takes its verdict back. One process while all stand. */
+async function stillOnTrunk(io: Pick<Io, 'git'>, cwd: string, cache: Cache, landings: readonly string[], trunks: readonly string[]): Promise<ReadonlySet<string>> {
+  const asked = [...new Set(landings)].sort()
+  if (asked.length === 0) return new Set()
+  const key = `${trunks}<${asked}`
+  if (cache.onTrunk?.key === key) return cache.onTrunk.shas
+  const ran = await tryGit(io, ['merge-base', '--independent', ...new Set([...trunks, ...asked])], cwd)
+  let shas = new Set(asked), isSure = true
+  if (ran.exitCode !== 0 || linesOf(ran.stdout).some(sha => !trunks.includes(sha))) {
+    const found = await inParallel(asked, WIDTH, async sha => {
+      let on: boolean | undefined = false
+      for (const trunk of trunks) if (on !== true) on = await ancestor(io, cwd, cache, sha, trunk)
+      if (on === undefined) isSure = false
+      return on === true
+    })
+    shas = new Set(asked.filter((_, i) => found[i]))
+  }
+  if (isSure) cache.onTrunk = { key, shas }
+  return shas
+}
+
+/** The trunk commits merged work can stand on: the remote's, and the local one where it holds unpushed work. */
+export const trunksOf = (read: Pick<GitRead, 'trunk' | 'trunkSha' | 'refs'>): string[] =>
+  [...new Set([read.refs.find(row => row.ref === `refs/heads/${read.trunk}`)?.sha, read.trunkSha].filter((sha): sha is string => Boolean(sha)))]
+
+/**
+ * Tips of deleted branches with no landing on the trunk, judged as an open branch's is: once per trunk commit, and only the
+ * first few given. A landing found before does not settle it: a pull --rebase or an amend replaces that commit.
+ */
+export async function landedTips(io: Pick<Io, 'git' | 'scratch'>, cwd: string, cache: Cache, read: GitRead, tips: readonly string[]): Promise<void> {
+  const trunks = trunksOf(read)
+  const asked = tips.slice(0, MOST_GONE_TIPS).flatMap(tip => trunks.map(trunk => ({ tip, trunk }))).filter(({ tip, trunk }) => {
+    // The trunk can come back to a commit judged before: an amend undone.
+    const into = cache.judged.get(`${trunk}:${tip}`)
+    if (into !== undefined) cache.landed.set(tip, into)
+    return /^[0-9a-f]{40,64}$/.test(tip) && !cache.judged.has(`${trunk}:${tip}`)
+  })
+  if (asked.length === 0 || read.isMergeDriven || io.scratch === undefined) return
+  const ours = [read.root, read.common, ...read.worktrees.map(tree => tree.path)]
+  const objects = await io.scratch(ours)
+  if (objects === undefined || isInsideAny(objects, ours)) return
+  await inParallel(asked, WIDTH, async ({ tip, trunk }) => {
+    const merged = await mergeTree(io, cwd, objects, read.common, trunk, tip, cache)
+    const diff = merged?.tree === undefined ? undefined : await tryGit(io, ['diff', '--name-only', '-z', `${trunk}...${tip}`], cwd, { LC_ALL: 'C' })
+    const into = diff?.exitCode !== 0 ? undefined : await landedInto(io, cwd, cache, trunk, merged?.tree, nameList(diff.stdout))
+    cache.judged.set(`${trunk}:${tip}`, into)
+    if (into !== undefined) cache.landed.set(tip, into)
+  })
 }
 
 export type Fingerprint = { key: string; refs?: string; status?: string; why?: string; outside?: true; gone?: true }
@@ -400,8 +514,10 @@ export function versionOrder(a: string, b: string): number {
  */
 export async function readGit(host: Io, cwd: string, now: number, cache: Cache, options: {
   force?: boolean; readyTag?: string; first?: readonly string[]; onRepo?: (common: string) => void
+  /** Squash and rebase merges other reads found, by tip. */
+  landed?: (common: string) => Promise<ReadonlyMap<string, string>>
 } = {}): Promise<GitRead | ReadFailed> {
-  const { io, count, errors, deletedTipGit } = counted(host, cwd)
+  const { io, quiet, count, errors, deletedTipGit } = counted(host, cwd)
   const before = cache.last
   // T80, T512: all watched trees feed the fingerprint, even when it isn't their turn for a status call.
   const isWatched = (tree: { path: string; branch?: string }) => isCodexTree(tree.path) || tree.branch !== undefined && options.first?.includes(tree.branch) === true
@@ -460,6 +576,7 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
   }
   // The early ticket switch read can claim a store. Skip it for a checkout with no branch.
   options.onRepo?.(common)
+  const landedBefore = options.landed?.(common).catch(() => undefined)
 
   // The track file, the remote's name, when it was fetched, and every worktree: none of them waits on another.
   const trunkRead = (async (): Promise<{ raw: string; file: string } | undefined> => {
@@ -521,6 +638,7 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
   // Ahead and behind of every branch in one call; where git is too old for it, one count per branch.
   let spread = aheadBehind
   if (spread !== undefined) cache.aheadBehind = { key: abKey, map: spread }
+  const shaOf = new Map(refs.map(row => [row.ref, row.sha]))
   const heads = refs.filter(row => row.kind === 'head')
   const remotes = refs.filter(row => row.kind === 'remote' && !row.name.endsWith('/HEAD') && row.symref === undefined)
   const short = (row: RefRow): string => row.name.replace(/^[^/]+\//, '')
@@ -539,17 +657,49 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     ...heads.filter(row => !stations.has(row.name)).map(row => ({ row, name: row.name, isRemoteOnly: false })),
     ...remoteOnly.filter(row => !stations.has(short(row))).map(row => ({ row, name: short(row), isRemoteOnly: true })),
   ]
+  const localTrunk = heads.find(row => row.name === trunk.name)
+  const countOneByOne = async (base: string): Promise<Counts> => {
+    const map: Counts = new Map()
+    const asked = [...branchRefs.map(one => one.row), ...(localTrunk === undefined ? [] : [localTrunk])]
+    await inParallel(asked.slice(0, MOST_BRANCHES * 2), WIDTH, async row => {
+      const lr = parseLeftRight(await said(io, ['rev-list', '--left-right', '--count', `${base}...${row.sha}`], cwd))
+      if (lr !== undefined) map.set(row.ref, { ahead: lr.right, behind: lr.left })
+    })
+    return map
+  }
   if (spread === undefined) {
     unknowns.push(readWords.oldGit)
-    const map = new Map<string, { ahead: number; behind: number }>()
-    const asked = [...branchRefs, ...heads.filter(row => row.name === trunk.name).map(row => ({ row, name: row.name, isRemoteOnly: false }))]
-    await inParallel(asked.slice(0, MOST_BRANCHES * 2), WIDTH, async one => {
-      const lr = parseLeftRight(await said(io, ['rev-list', '--left-right', '--count', `${trunk.sha}...${one.row.sha}`], cwd))
-      if (lr !== undefined) map.set(one.row.ref, { ahead: lr.right, behind: lr.left })
-    })
-    spread = map
+    spread = await countOneByOne(trunk.sha)
   }
-  const abOf = (ref: string) => spread?.get(ref)
+  const counts = spread
+  const localCount = localTrunk !== undefined && trunk.ref !== localTrunk.ref ? counts.get(localTrunk.ref) : undefined
+  const localBehindRemote = localCount?.behind ?? 0
+  const localAheadOfRemote = localCount?.ahead ?? 0
+  // git-4: work merged on the local trunk is merged before it is pushed. The remote keeps the behind and not-pushed notes.
+  let localSpread: Counts | undefined
+  if (localTrunk !== undefined && localAheadOfRemote > 0) {
+    if (aheadBehind === undefined) localSpread = await countOneByOne(localTrunk.sha)
+    else if (cache.localAheadBehind?.key === abKey) localSpread = cache.localAheadBehind.map
+    else {
+      const ran = await tryGit(io, ['for-each-ref', `--format=%(refname)%09%(ahead-behind:${localTrunk.ref})`, 'refs/heads', 'refs/remotes'], cwd)
+      if (ran.exitCode === 0) cache.localAheadBehind = { key: abKey, map: (localSpread = parseAheadBehind(ran.stdout)) }
+    }
+  }
+  const trunks = localSpread === undefined || localTrunk === undefined ? [trunk.sha] : [trunk.sha, localTrunk.sha]
+  const landed = new Map<string, string>()
+  const known = new Map([...await landedBefore ?? [], ...cache.landed])
+  const landings = branchRefs.flatMap(({ row }) => known.get(row.sha) ?? [])
+  const standing = await stillOnTrunk(quiet, cwd, cache, landings, trunks)
+  for (const [tip, into] of known) if (standing.has(into)) landed.set(tip, into)
+  /** Counts from the trunk that has most of the branch's work; `behind` stays the remote's, `behindBase` is the base's own. */
+  const abOf = (ref: string): { ahead: number; behind: number; base: string; behindBase: number } | undefined => {
+    const far = counts.get(ref), near = localSpread?.get(ref)
+    const isNear = near !== undefined && localTrunk !== undefined && (localBehindRemote === 0 || far === undefined || near.ahead < far.ahead)
+    const ab = isNear ? near : far
+    return ab && { ahead: landed.has(shaOf.get(ref) ?? '') ? 0 : ab.ahead, behind: far?.behind ?? ab.behind, base: isNear ? localTrunk.sha : trunk.sha, behindBase: ab.behind }
+  }
+  /** The base and tip a branch's files and merge are kept by. */
+  const pairOf = (row: RefRow): string => `${abOf(row.ref)?.base ?? trunk.sha}:${row.sha}`
   const branchNames = new Map([...heads, ...remotes].map(row =>
     [row.ref, row.kind === 'head' ? row.name : row.name.replace(/^[^/]+\//, '')]))
   const atTip = Map.groupBy([...heads, ...remotes], row => row.sha)
@@ -563,9 +713,6 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
   })
   const emptyAgents = new Set(duplicates.filter(name => name !== undefined))
   const candidates = branchRefs.filter(one => !emptyAgents.has(one.name))
-  const localTrunk = heads.find(row => row.name === trunk.name)
-  const localBehindRemote = localTrunk !== undefined && trunk.ref !== localTrunk.ref ? abOf(localTrunk.ref)?.behind ?? 0 : 0
-  const localAheadOfRemote = localTrunk !== undefined && trunk.ref !== localTrunk.ref ? abOf(localTrunk.ref)?.ahead ?? 0 : 0
 
   // Worktrees: this folder's own status is the fingerprint's; the others' are read without taking their locks.
   const seen = parseWorktrees(trees.stdout)
@@ -607,17 +754,16 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
   for (const tree of worktrees) if (tree.branch !== undefined && (tree.files?.length ?? 0) > 0) dirtyOn.set(tree.branch, tree.files?.length ?? 0)
 
   // The branches that are work: open ones (commits the trunk lacks), and any with uncommitted files on them.
-  const work = candidates.filter(one => (abOf(one.row.ref)?.ahead ?? 1) > 0 || dirtyOn.has(one.name))
-  const mergedCount = candidates.filter(one => !one.isRemoteOnly && (abOf(one.row.ref)?.ahead ?? 1) === 0).length
+  const isWork = (one: { row: RefRow; name: string }) => (abOf(one.row.ref)?.ahead ?? 1) > 0 || dirtyOn.has(one.name)
   // The trunk's own checkout with uncommitted files is work too (F3).
   // An unborn trunk has no commit to stand a train on.
   const trunkDirty = !unborn && worktrees.some(tree => tree.isTrunk && (tree.files?.length ?? 0) > 0)
-  const ranked = [...work].sort((a, b) => Number(b.name === status.branch) - Number(a.name === status.branch) || Number(dirtyOn.has(b.name)) - Number(dirtyOn.has(a.name)) || b.row.at - a.row.at)
+  const ranked = candidates.filter(isWork).sort((a, b) => Number(b.name === status.branch) - Number(a.name === status.branch) || Number(dirtyOn.has(b.name)) - Number(dirtyOn.has(a.name)) || b.row.at - a.row.at)
   const measured = ranked.slice(0, MOST_BRANCHES)
   if (ranked.length > measured.length) unknowns.push(readWords.olderNotTested(ranked.length - measured.length, trunk.name))
 
   // The scratch object folder, asked only when some merge is still to be tested.
-  const needsMerge = measured.some(one => (abOf(one.row.ref)?.ahead ?? 1) > 0 && !cache.merges.has(`${trunk.sha}:${one.row.sha}`))
+  const needsMerge = measured.some(one => (abOf(one.row.ref)?.ahead ?? 1) > 0 && !cache.merges.has(pairOf(one.row)))
   // #8: a test merge that reached a merge driver would run that program in the checkout: one in the repository's own config leaves merges untested; global and system ones are kept out by mergeTree's environment.
   const driven = setsMergeDriver(config)
   const ours = [root, common, ...seen.map(tree => tree.path)]
@@ -629,21 +775,29 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
   // Files and the merge question against the trunk, per branch, kept by both commits.
   await inParallel(measured, WIDTH, async one => {
     if ((abOf(one.row.ref)?.ahead ?? 1) === 0) return
-    const key = `${trunk.sha}:${one.row.sha}`
+    const key = pairOf(one.row), base = abOf(one.row.ref)?.base ?? trunk.sha
     if (!cache.files.has(key)) {
-      const ran = await tryGit(io, ['diff', '--name-only', '-z', `${trunk.sha}...${one.row.sha}`], cwd, { LC_ALL: 'C' })
+      const ran = await tryGit(io, ['diff', '--name-only', '-z', `${base}...${one.row.sha}`], cwd, { LC_ALL: 'C' })
       if (ran?.exitCode === 0) cache.files.set(key, nameList(ran.stdout))
     }
     if (!cache.merges.has(key)) {
-      const conflicts = await mergeTree(io, cwd, objects, common, trunk.sha, one.row.sha)
-      if (conflicts !== undefined) cache.merges.set(key, conflicts)
+      const merged = await mergeTree(io, cwd, objects, common, base, one.row.sha, cache)
+      if (merged === undefined) return
+      cache.merges.set(key, merged.files)
+      const into = await landedInto(quiet, cwd, cache, base, merged.tree, cache.files.get(key))
+      if (into !== undefined) {
+        cache.landed.set(one.row.sha, into)
+        landed.set(one.row.sha, into)
+      }
     }
   })
+  const work = candidates.filter(isWork)
+  const mergedCount = candidates.filter(one => !one.isRemoteOnly && (abOf(one.row.ref)?.ahead ?? 1) === 0).length
 
   // T180: nothing new = no commit ahead, or no file differs from where it left the trunk.
   const checkedOut = new Set(seen.flatMap(tree => tree.branch === undefined ? [] : [tree.branch]))
   const spent = branchRefs.filter(one => !one.isRemoteOnly && !checkedOut.has(one.name) &&
-    ((abOf(one.row.ref)?.ahead ?? 1) === 0 || cache.files.get(`${trunk.sha}:${one.row.sha}`)?.length === 0)).map(one => one.name).sort()
+    ((abOf(one.row.ref)?.ahead ?? 1) === 0 || cache.files.get(pairOf(one.row))?.length === 0)).map(one => one.name).sort()
 
   // Ready tags on branch tips, from the refs already read.
   const readyTemplate = options.readyTag ?? 'dry-run-passed/{branch}'
@@ -692,9 +846,10 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
   const branches: BranchRead[] = work.map(one => {
     const counted = abOf(one.row.ref)
     const ab = counted ?? { ahead: 0, behind: 0 }
-    const key = `${trunk.sha}:${one.row.sha}`
-    const files = cache.files.get(key)
-    const conflicts = cache.merges.get(key)
+    const key = pairOf(one.row)
+    // Work already on the trunk touches nothing any more, so it clashes with nobody.
+    const files = landed.has(one.row.sha) ? undefined : cache.files.get(key)
+    const conflicts = landed.has(one.row.sha) ? undefined : cache.merges.get(key)
     const byName = laneByName(specs, one.name)
     const dirt = worktrees.find(tree => tree.branch === one.name)?.files ?? []
     const pick = byName >= 0 ? undefined : pickLane(files !== undefined && files.length > 0 ? files : dirt, lanePaths)
@@ -732,20 +887,27 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     if (uat === undefined || branch.ahead === 0) return
     if (await ancestor(io, cwd, cache, branch.sha, uat.sha) === true) branch.isOnUat = true
   })
-  await forkDates(io, cwd, cache, refs.find(row => row.ref === trunk.ref)!, branches, refs)
+  const trunkRow = refs.find(row => row.ref === trunk.ref)!
+  await forkDates(io, cwd, cache, branch => {
+    const ab = abOf(branch.ref)
+    return { row: localTrunk !== undefined && ab?.base === localTrunk.sha ? localTrunk : trunkRow, behind: ab?.behindBase ?? branch.behind }
+  }, branches, refs)
   // Unlike the SHA-keyed answers, observed open tips belong to the published history.
   const openTips = new Map(cache.openTips)
   // An agent observed doing its own work still joins the release queue on merge.
   const queueCandidates = branchRefs.filter(({row, name}) => !emptyAgents.has(name) ||
     abOf(row.ref)?.ahead === 0 && openTips.get(name)?.sha === row.sha)
   for (const {row, name} of agents) if (emptyAgents.has(name) && (abOf(row.ref)?.ahead ?? 1) > 0) openTips.delete(name)
-  const unreleased = await unreleasedTips(io, cwd, { ...cache, openTips }, trunk.sha, branches, queueCandidates, abOf, specs, lanes, deletedTipGit)
+  const unreleased = await unreleasedTips(io, cwd, { ...cache, openTips }, trunks, landed, branches, queueCandidates, abOf, specs, lanes, deletedTipGit)
 
   // Stacks: a branch whose tip another open branch contains rides under it.
   const stacks = await stacksOf(io, cwd, branches.filter(one => one.ahead > 0), cache)
   const isFull = options.force === true || cache.shas === undefined
   const moved = (sha: string): boolean => cache.shas?.has(sha) !== true
   const clashes = await clashesOf(io, cwd, branches, worktrees, stacks, cache, objects, common, generated, isFull ? undefined : moved)
+  if (objects !== undefined && needsMerge && cache.noMergeTree) unknowns.push(readWords.oldMergeTree)
+  else if (errors.merge) unknowns.push(readWords.mergeFailed)
+  if (errors.files) unknowns.push(readWords.partialClone)
   const why = errors.count ?? errors.first
   if (why !== undefined) {
     if (before?.read.ok || errors.count !== undefined) return { ok: false, why, fingerprint: `failed:${why}`, processes: count() }
@@ -763,6 +925,7 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     trunk: trunk.name,
     trunkRef: trunk.ref,
     trunkSha: trunk.sha,
+    ...(localSpread !== undefined && localBehindRemote === 0 ? { localTrunkSha: localTrunk!.sha } : {}),
     here: { path: root, status },
     refs,
     specs,
@@ -775,6 +938,7 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     branchCount: new Set([...candidates.map(one => one.name),
       ...unreleased.filter(one => one.wasOpen).map(one => one.name)]).size,
     unreleased,
+    ...(landed.size === 0 ? {} : { landed }),
     worktrees,
     stacks,
     clashes,
@@ -782,13 +946,14 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     localBehindRemote,
     ...(localAheadOfRemote > 0 ? { localAheadOfRemote } : {}),
     hasRemote: config !== undefined && /^\s*\[remote "/m.test(config),
+    ...(driven ? { isMergeDriven: true as const } : {}),
     ...(fetched === undefined ? {} : { fetchedAt: Math.min(now, fetched) }),
     unknowns,
     ...(why === undefined ? {} : { readProblem: readWords.git(why) }),
     processes: count(),
   }
   // Answers are kept by commit ids; a long-lived chat drops them all now and then rather than grow without end.
-  for (const kept of [cache.files, cache.merges, cache.counts, cache.ancestors, cache.forkDates, cache.releaseRefs]) if (kept.size > 4000) kept.clear()
+  for (const kept of [cache.files, cache.merges, cache.counts, cache.ancestors, cache.forkDates, cache.releaseRefs, cache.judged, cache.trees]) if (kept.size > 4000) kept.clear()
   cache.last = { fingerprint: print.key, at: now, read }
   return read
 }
@@ -899,10 +1064,10 @@ async function clashesOf(io: Io, cwd: string, branches: readonly BranchRead[], w
     const key = `${x}:${y}`
     let conflicts = cache.merges.get(key)
     // Without a scratch folder, or when git ran and gave no answer, the pair cannot be tested here; else it waits its turn.
-    let cannot = objects === undefined
+    let cannot = objects === undefined || cache.noMergeTree === true
     if (conflicts === undefined && (moved === undefined ? merged < MOST_PAIR_MERGES : merged < MOST_PAIR_MERGES_QUICK && (moved(a.sha) || moved(b.sha)))) {
       merged += 1
-      conflicts = await mergeTree(io, cwd, objects, common, x, y)
+      conflicts = (await mergeTree(io, cwd, objects, common, x, y, cache))?.files
       if (conflicts !== undefined) cache.merges.set(key, conflicts)
       else cannot = true
     }

@@ -5,6 +5,7 @@ import type { ChatContext } from '../events.ts'
 import { rosterKey, type Roster } from '../roster.ts'
 import { LAST_SEEN_MS } from '../heartbeat.ts'
 import { askedByActor, chatLabel, oldestAskSince, waitsStopAt } from '../decisions.ts'
+import { isFinished } from '../activity.ts'
 import { heldOf, isOrchestrator, readableChatName } from '../names.ts'
 import { critterAction } from './scene.ts'
 import { bandOf, openWaits } from '../tickets.ts'
@@ -186,7 +187,8 @@ export function crewOf(yard: Yard, liveContext: ReadonlyMap<string, CrewContext>
       tool: a.doing?.tool ?? (wait === undefined ? 'model' : tools[0]?.[0] ?? 'you'),
       ticket: a.ticket ?? took?.id, title: took?.title, branch: a.branch ?? (a === root ? yard.repo.trunk : undefined),
       did: a.did ?? a.doing?.label, ago: since === undefined ? undefined : cw.time(yard.at - since), seen: seen === undefined ? undefined : cw.time(yard.at - seen),
-      helpers: helpers.length, helperActors: helpers.map(({id,name,look,move,moveSince,codexPose}) =>
+      // T556: a finished helper that is just landing takes a free seat, and is never counted in "+N".
+      helpers: Math.max(helpers.filter(one => !isFinished(one)).length, Math.min(helpers.length, crewLimits.helpers)), helperActors: helpers.map(({id,name,look,move,moveSince,codexPose}) =>
         ({id,name,look,move,moveSince,...(codexPose === undefined ? {} : {codexPose})})),
       ...(state === 'working' && (readingRoot || !here && a !== root) ? { move:actor.move, moveSince:actor.moveSince } : {}),
       tools,

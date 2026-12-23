@@ -84,7 +84,9 @@ export function wrapTicketDetailLine(line: string, columns: number, cell: number
 }
 
 /** `chat` (T492): a Crew list row's chat id, as `ticket` is a Tickets list row's ticket. */
-export type DetailRow = { key: string; text: string; tone?: 'muted' | 'footnote'; bold?: boolean; answer?: string; ticket?: string; chat?: string; ink?: string }
+export type DetailRow = { key: string; text: string; tone?: 'muted' | 'footnote'; bold?: boolean; answer?: string; ticket?: string; chat?: string; ink?: string; more?: { next?: ListPage } }
+/** T558: a later page of a cut list: the ticket it starts at, and the row it was on in case that ticket leaves. */
+export type ListPage = { ticket?: string; at: number }
 
 /** The Details rows. `tall` (T469) gives every answer a line, with or without an outcome, and the pill row after them. */
 export function ticketOverlayRows(ticket: Ticket, facts: TicketDetails, lane: string, at: number, wait?: Decision, tall = false): DetailRow[] {
@@ -298,7 +300,7 @@ export const listRowColumns = (cell: Cell, columns: number = decisionCard.column
 
 /** Fit complete buttons, with the same card frame and places as Details. */
 export function placeTicketList(anchor: Box, tickets: readonly Ticket[], cell: Cell, pane: Box, protectedPills: readonly Box[],
-  inkOf?: (ticket: Ticket) => string) {
+  inkOf?: (ticket: Ticket) => string, page?: ListPage) {
   // T549: over the side board the card keeps a column free on each side, and narrows where the pane has no room for its usual width.
   // The slot is rounded down to pixels and the card snaps to whole cells, so on the right the frame's stroke is all that is held back.
   const isSide = pane.w < TICKET_GRID_MIN
@@ -315,7 +317,7 @@ export function placeTicketList(anchor: Box, tickets: readonly Ticket[], cell: C
     return name(title.slice(0, end).join(' ') + ellipsis)
   }
   return placeList(anchor, tickets.map(ticket => ({ key: `ticket-list:${ticket.id}`, text: labelOf(ticket), ticket: ticket.id, ink: inkOf?.(ticket) })),
-    cell, space, protectedPills, columns)
+    cell, space, protectedPills, columns, page)
 }
 
 /** T492: Crew's "+N more" list on the same card, a chat a row, its words cut on whole characters to the row. */
@@ -325,18 +327,28 @@ export function placeCrewList(anchor: Box, chats: readonly { id: string; text: s
   return placeList(anchor, chats.map(chat => ({ key: `crew-list:${chat.id}`, text: cut(chat.text), chat: chat.id })), cell, pane, protectedPills)
 }
 
-/** The "+N more" list card beside its count (T326, T469), its rows cut to what fits and ended by "+N more"; Crew's too (T492). */
+function listPage(rows: DetailRow[], seats: number, page?: ListPage): DetailRow[] {
+  // The page follows its first ticket, so one that comes or leaves above it neither moves the rows nor skips a ticket.
+  const found = page ? rows.findIndex(row => row.ticket === page.ticket) : 0
+  const start = found >= 0 ? found : page!.at < rows.length ? page!.at : 0
+  const next = start + seats, left = rows.length - next
+  // A short last page keeps its empty rows, so the card and its last row stay under the pointer.
+  return [...rows.slice(start, next), ...Array.from({ length: Math.max(0, -left) }, (_, i) => ({ key: `ticket-list:empty:${i}`, text: '' })),
+    left > 0 ? { key: 'ticket-list:more', text: overflowCount(left), more: { next: { ticket: rows[next]!.ticket, at: next } } }
+      : { key: 'ticket-list:more', text: ticketTab.listStart, more: {} }]
+}
+
+/** The "+N more" list card beside its count (T326, T469), its rows cut to what fits and ended by "+N more"; Crew's too (T492).
+ *  T558: a cut list starts at `page`, and its last row's `more` says where the next page starts. */
 export function placeList(anchor: Box, rows: DetailRow[], cell: Cell, pane: Box, protectedPills: readonly Box[],
-  columns: number = decisionCard.columns) {
+  columns: number = decisionCard.columns, page?: ListPage) {
   const obstacles = [...protectedPills, anchor]
   const { frameRows, floorColumn, snap } = ticketOverlayLayout(cell, pane, obstacles)
   const w = columns * cell.width
   const available = Math.floor(pane.h / cell.height) - frameRows
   const right = floorColumn(rightOf(pane)) * cell.width
   for (let count = Math.min(rows.length, available); count > 0; count--) {
-    const fitted: DetailRow[] = count === rows.length ? rows : [
-      ...rows.slice(0, count - 1), { key: 'ticket-list:more', text: overflowCount(rows.length - count + 1) },
-    ]
+    const fitted = count === rows.length ? rows : listPage(rows, count - 1, page)
     const h = (count + frameRows) * cell.height
     const places = aroundTicketAnchor(anchor, w, h, pane, bottomOf(anchor))
     // The pane's own left wins where a card as wide as the pane rounds to a hair less.

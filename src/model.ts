@@ -14,9 +14,9 @@ import { nameParts } from './names.ts'
 import { actorsWaiting, decisionsOf, foldWaits, ideaBranches, waitKey, withReviewLinks, type DecisionEvent } from './decisions.ts'
 import { laneByName, pickLane, type TrackSpec } from './tracks.ts'
 import { janitorOf } from './janitor.ts'
-import { branchFacts, releaseTagsFor, ticketsOf, type BranchFact } from './tickets.ts'
+import { branchFacts, linkFacts, releaseTagsFor, ticketsOf, type BranchReader } from './tickets.ts'
 import type { TicketEvent } from '../types/tickets.ts'
-import { currentBeats, orchestratorOf, rosterActor, rosterKey, rosterOf, type AppSession } from './roster.ts'
+import { currentBeats, orchestratorOf, rosterActor, rosterKey, rosterOf, steererOf, type AppSession } from './roster.ts'
 import { activityOf, pick } from './activity.ts'
 import { eventCount, type LogEntry } from './sharedlog.ts'
 import { branchRows, observedAt, queueLaneFor, yardLandings } from './yard-branches.ts'
@@ -24,10 +24,10 @@ import { assignHelperTickets, openHelperTickets, ticketWorkers, type HelperTicke
 import type { CodexRun } from './codex-runs.ts'
 
 /** T80: a linked branch with files being written but no commit yet is being built, not still an idea. */
-export function dirtyIsOpen(read: GitRead): (branch: string, linkedSha?: string, wasAhead?: boolean) => BranchFact {
+export function dirtyIsOpen(read: GitRead): BranchReader {
   const fact = branchFacts(read)
-  return (branch, linkedSha, wasAhead) => {
-    const seen = fact(branch, linkedSha, wasAhead)
+  return (branch, ...link) => {
+    const seen = fact(branch, ...link)
     const dirty = read.worktrees.some(tree => tree.branch === branch && (tree.files?.length ?? 0) > 0)
     return seen.state === 'fresh' && dirty ? { state: 'open' } : seen
   }
@@ -62,7 +62,7 @@ export type Options = {
   /** The Janitor's log as read (janitor-log.md), or undefined when there is none. */
   janitorLog?: string
   /** Tickets to Ride: switched on for this repository, the ticket log merged, and the commits a lane's tag contains. Absent: the Yard has no tickets part (demo fixtures). */
-  tickets?: { isOn: boolean; events: readonly TicketEvent[]; tagged?: TaggedTips; ticketHistory?: TicketHistory }
+  tickets?: { isOn: boolean; events: readonly TicketEvent[]; tagged?: TaggedTips; ticketHistory?: TicketHistory; landed?: ReadonlyMap<string, string> }
   /** Build 4: this chat at work, and the other chats' heartbeats. */
   people?: {
     crew: Crew
@@ -316,7 +316,7 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
   const appointment = orchestratorOf(options.tickets?.events ?? [], selfBeat === undefined ? otherBeats : [...otherBeats, selfBeat], now)
   const owner = options.setupOwner
   const fallback = owner === undefined ? undefined : { session: owner.session, name: owner.name ?? people.find(one => one.session === owner.session)?.name, since: owner.at }
-  const root = appointment.root ?? (appointment.unresolved || options.setup?.steer === false ? undefined : fallback)
+  const root = steererOf(appointment, fallback, options.setup?.steer)
   const { decisions: raised, answers, pendingReleases } = current === undefined
     ? { decisions: [], answers: [] }
     : decisionsOf({
@@ -342,7 +342,7 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
   const roster = current === undefined ? undefined : rosterOf(beats, current.sessions ?? [], {
     isOn: tickets?.isOn ?? false, list: tickets?.list ?? [], withoutTicket: tickets?.withoutTicket ?? 0,
     orchestrator: root,
-  }, read, appointment.claimants, now, current.transcriptTitles, current.codex, current.previousCodex)
+  }, read, appointment.claimants, now, current.transcriptTitles, current.codex, current.previousCodex, current.session === undefined ? current.observer : undefined)
   const byRosterId = new Map(roster?.actors.map(actor => [actor.id, actor]))
   const session = current?.session
   for (const actor of actors) {
@@ -388,16 +388,17 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
     const name = one.branches.map(b => named.get(b.name)).find(n => n !== undefined)
     return name === undefined ? one : { ...one, title: name }
   })
-  const linked = new Map((options.tickets?.events ?? []).flatMap(e => e.kind === 'linked' ? [[e.id, e] as const] : []))
+  const linked = linkFacts(options.tickets?.events ?? [])
   const ticketByBranch = new Map((tickets?.list ?? []).flatMap(t => t.branch && t.state === 'open' ? [[t.branch, t] as const] : []))
   const fact = branchFacts(read)
   const unreleased = (read.unreleased ?? []).flatMap(tip => {
     const ticket = ticketByBranch.get(tip.name), link = ticket && linked.get(ticket.id)
     const lane = ticket?.lane ?? (tip.lane === undefined ? undefined : read.specs[tip.lane]?.id)
     // #4: another lane's tag on the same tip does not release this one.
-    const tags = releaseTagsFor(tip.sha, options.tickets?.ticketHistory, options.tickets?.tagged)
-    if ((tags !== undefined && (lane === undefined || tags.has(lane))) || !tip.wasOpen && (!link || fact(tip.name, link.sha, link.wasAhead).state !== 'merged')) return []
-    return [{ branch: tip.name, sha: tip.sha, at: tip.at, ...(lane === undefined ? {} : { lane }) }]
+    const sha = tip.into ?? tip.sha
+    const tags = releaseTagsFor(sha, options.tickets?.ticketHistory, options.tickets?.tagged)
+    if ((tags !== undefined && (lane === undefined || tags.has(lane))) || !tip.wasOpen && (!link || fact(tip.name, link.sha, link.wasAhead, link.start).state !== 'merged')) return []
+    return [{ branch: tip.name, sha, at: tip.at, ...(lane === undefined ? {} : { lane }) }]
   })
 
   return {

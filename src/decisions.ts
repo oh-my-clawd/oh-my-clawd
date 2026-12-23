@@ -135,6 +135,8 @@ export const KEEP_MS = 7 * 24 * 3600_000
 export const MOST_LINES = 400
 /** An answered decision nothing else settles is settled this long after its answer. */
 export const ANSWERED_MS = 60 * 60_000
+/** T554: how long an answer about a branch that is gone still goes to its chat; an older one is dead. */
+const GONE_ANSWER_MS = 7 * 24 * 60 * 60_000
 
 const KINDS: readonly Decision['asks'][] = ['merge', 'release', 'mock-up', 'build', 'allow', 'answer', 'drop', 'start']
 const SOURCES: readonly Decision['source'][] = ['filed', 'permission', 'question', 'git']
@@ -579,9 +581,29 @@ export function readWaitKey(key: string): { id: string; version: number; revisio
 const pressRecipient = (press: PressEvent, ask: AskedEvent): string | undefined =>
   (press.to ?? ask.to ?? ask.by.session) || undefined
 
+const isClaimLapsed = (fold: Folded, now: number): boolean =>
+  fold.claimedAt !== undefined && !fold.delivered && !fold.undelivered && now - fold.claimedAt >= thresholds.deliveryClaimMs
+/** The mod sends this answer no more: a try said so, or the last one never reported back. */
+const hasGivenUp = (fold: Folded, now: number): boolean =>
+  fold.undelivered === true || (isClaimLapsed(fold, now) && (fold.deliveryTries ?? 0) >= thresholds.unclearDeliveryTries)
+
 /** A version owns its own answer. Old log lines without versions retain their original replay rules. */
 export function foldWaits(events: readonly DecisionEvent[], onVersion?: (fold: Folded) => void, now = -Infinity): Map<string, Folded> {
   const logged = new Map<string, Folded>()
+  // Each delivery line looks up its press and its answer. Searching the whole log for every line made a fold quadratic (T553).
+  let pressesAndAnswers: Map<string, DecisionEvent[]> | undefined
+  const answersOf = (id: string): readonly DecisionEvent[] => {
+    if (pressesAndAnswers === undefined) {
+      pressesAndAnswers = new Map()
+      for (const event of events) {
+        if (event.kind !== 'pressed' && event.kind !== 'answered') continue
+        const same = pressesAndAnswers.get(event.id)
+        if (same === undefined) pressesAndAnswers.set(event.id, [event])
+        else same.push(event)
+      }
+    }
+    return pressesAndAnswers.get(id) ?? []
+  }
   for (const one of events) {
     const was = logged.get(one.id)
     if (one.kind === 'asked') {
@@ -615,9 +637,9 @@ export function foldWaits(events: readonly DecisionEvent[], onVersion?: (fold: F
       // A claim pins the press being handed to the engine. A competing file
       // that arrived later with an earlier timestamp cannot replace it.
       // A completed receipt can settle the press in a chat that still lacks the alias.
-      const saved = events.find((event): event is PressEvent => event.kind === 'pressed' && event.id === one.id && event.version === one.version && event.session === one.pressSession && event.at === one.pressAt &&
+      const saved = answersOf(one.id).find((event): event is PressEvent => event.kind === 'pressed' && event.id === one.id && event.version === one.version && event.session === one.pressSession && event.at === one.pressAt &&
         (pressRecipient(event, was.asked) === one.by.session || (one.kind === 'delivered' && event.to === undefined && (was.asked.to ?? was.asked.by.session) === '')))
-      const answer = events.find((event): event is NonNullable<Folded['answered']> => event.kind === 'answered' && event.id === one.id && event.version === one.version && event.by.session === one.pressSession && event.at === one.pressAt)
+      const answer = answersOf(one.id).find((event): event is NonNullable<Folded['answered']> => event.kind === 'answered' && event.id === one.id && event.version === one.version && event.by.session === one.pressSession && event.at === one.pressAt)
       if (saved !== undefined && answer !== undefined) {
         const accepted = { ...saved, to: pressRecipient(saved, was.asked) }
         if (one.kind === 'delivery-claimed') {
@@ -642,9 +664,9 @@ export function foldWaits(events: readonly DecisionEvent[], onVersion?: (fold: F
     } else if (one.version === undefined || (was.closed === undefined && (one.fromPress !== true || (one.by.session !== '' && was.press?.at === one.at && was.press.session === one.by.session)))) was.closed = one
   }
   for (const fold of logged.values()) {
-    if (fold.claimedAt !== undefined && !fold.delivered && !fold.undelivered && now - fold.claimedAt >= thresholds.deliveryClaimMs) {
+    if (isClaimLapsed(fold, now)) {
+      if (hasGivenUp(fold, now)) fold.undelivered = true
       delete fold.claimedAt
-      if ((fold.deliveryTries ?? 0) >= thresholds.unclearDeliveryTries) fold.undelivered = true
     }
     onVersion?.(fold)
   }
@@ -860,7 +882,11 @@ export function decisionsOf(input: Inputs): Pick<Yard, 'decisions' | 'answers' |
     const waits = ask.waits
     const byTag = waits !== undefined && isTagged !== undefined
     // Only a branch that held commits when asked is settled so: a fresh branch with nothing committed is no train yet, neither merged nor gone (Signalbox's rule).
-    const isSettledByGit = !isGit && !byTag && ask.hadWork === true && ask.branch !== undefined && ask.branch !== input.trunk && ((train === undefined && fold.answered !== undefined) || (top !== undefined && top.ahead === 0))
+    // T554: an answer still on its way keeps the question open, or its chat waits for ever. Only a merge or release whose branch is seen merged needs no order any more.
+    const isOwed = fold.closed === undefined && fold.answered !== undefined && fold.press?.message !== undefined && !fold.delivered && !hasGivenUp(fold, now) && now - fold.press.at < GONE_ANSWER_MS
+    const isLanded = top !== undefined && top.ahead === 0
+    const isSettledByGit = !isGit && !byTag && ask.hadWork === true && ask.branch !== undefined && ask.branch !== input.trunk &&
+      (isOwed ? isLanded && (ask.asks === 'merge' || ask.asks === 'release') : isLanded || (train === undefined && fold.answered !== undefined))
     // A release ask whose branch still has commits to ship is not released, whatever the lane's UAT says: a branch that goes live without passing UAT
     // leaves UAT level with live, and settling it here dropped the ask: no signal, nothing waiting (20 November).
     const isStillAhead = ask.branch !== undefined && top !== undefined && top.ahead > 0

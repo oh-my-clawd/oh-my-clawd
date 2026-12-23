@@ -23,6 +23,7 @@ export const thresholds = {
   unclearDeliveryTries: 3, // Stop after this many tries when the last handoff stayed unclear.
   gitReadTimeoutMs: 8_000,
   refreshStuckMs: 30_000, // T214: a git refresh still pending by now is left behind.
+  hookHoldMs: 300, // T560: a message or an ordinary tool call waits at most this long for a folder's first git read.
   scratchKeepMs: 7 * 24 * 60 * 60 * 1000, // T480: a chat's scratch git folder in the temp folder older than this is swept away.
   scratchSweepMax: 10, // T491: removals per load; a long run of deletes made the engine flag the mod as a runaway plugin.
 
@@ -54,7 +55,7 @@ export const ticketReleaseSubject = /^release\s+v?\d+(?:\.\d+)+\b/i
 export const ticketRevertSubject = /^Revert "(.+)"$/
 export const ticketRevertTarget = /^This reverts commit ([0-9a-f]{40,64})[.,]/m
 // Git searches whole messages. The subject parser decides which hits count.
-export const ticketHistoryGrep = '^(Merge )?T[0-9]+[a-z]?[:, +-]|^[Rr]elease[[:space:]]+[vV]?[0-9]+\\.[0-9]+|^Revert "'
+export const ticketHistoryGrep = '^(Merge )?T[0-9]+[a-z]?[:, +-]|^[Rr]elease[[:space:]]+[vV]?[0-9]+\\.[0-9]+|^Revert "|^Merge (branch(es)?|pull request) '
 export const ticketVersionTag = /^v?\d+(?:\.\d+)+(?:\+[\w.-]+)?$/i
 // A configured prefix also allows custom tag names. Exclude only version-shaped prereleases.
 export const isReleaseTag = (name: string, prefix?: string): boolean => prefix === undefined
@@ -1030,6 +1031,9 @@ export const readWords = {
   detachedEdits: (count: number) => `${count} ${count === 1 ? 'detached worktree has' : 'detached worktrees have'} edits`,
   mergeDriver: 'merges not tested: this repository sets up its own merge driver',
   scratchInside: 'merges not tested: the temporary folder is inside this repository',
+  oldMergeTree: 'merges not tested: this git is older than 2.38',
+  mergeFailed: 'some merges not tested: git could not try them',
+  partialClone: 'some changed files not read: this is a partial clone',
   unlistedConflict: 'a renamed folder',
 }
 export const trackWarnings = {
@@ -1599,6 +1603,8 @@ export const ticketTab = {
   stages: { idea: 'IDEA', 'mock-up': 'MOCK-UP', approved: 'APPROVED', building: 'BUILDING', review: 'REVIEW', live: 'LIVE' } as Record<string, string>,
   noLane: 'No lane',
   more: (count: number) => `+${count} more`,
+  /** T558: the last row of a "+N more" list on its last page. */
+  listStart: 'Back to the first',
   live: (count: number) => `${count}`,
   liveTitle: (lane: string, count: number) => `${lane}: ${count} ${count === 1 ? 'ticket' : 'tickets'} live.`,
   carTitle: (t: { id: string; title: string; stage: string; owner?: string; branch?: string; age: string; waits?: string; state?: string; unsure?: string; held?: string }) =>
@@ -1752,7 +1758,8 @@ export const transcriptLimits = { chunkBytes: 128 * 1024, recordBytes: 2 * 1024 
 export const seenForMs = 90_000
 export const hiddenStoreCheckMs = 15_000
 export const sessionsCheckMs = 120_000
-export const identityLimits = { waitMs: 10_000, retryMs: 300_000, appReads: 12 } as const
+/** T556: a new chat's app record often lands just after its start, so a missed lookup of its id runs again this long after the first, then every `retryMs`. */
+export const identityLimits = { waitMs: 10_000, earlyMs: [10_000, 30_000, 60_000], retryMs: 300_000, appReads: 12 } as const
 export const heartbeatWriteMs = 1000
 export const heartbeatTimerGraceMs = 2000
 export const setupLaneLimit = 3
@@ -1775,11 +1782,15 @@ export const guidedWords = {
   pick: 'Open the folder picker for the person, then move this chat there.',
   streams: "Propose the project's streams in the chat, three or four short names.",
   tickets: 'Propose the first tickets in the chat, by lane. File them when the person agrees.',
-  rule: 'While the guided start is open, follow its steps in order and ask nothing of your own.',
+  rule: 'While the guided start is open, follow its steps in order and ask nothing of your own. If the person wants to stop it, call ticket {"action":"orchestrate","guide":"Skip"}.',
+  skipHint: 'For orchestrate, end the guided start when the person wants to stop it.',
+  stopped: 'The guided start is over: its steps and its rule no longer hold. What was already chosen is kept.',
+  notOpen: 'Not done: no guided start is open in this chat.',
   crew: { title: 'Assemble this crew?', options: ['Assemble', 'Change it'], why: '"Change it": say in the chat who should join.' },
   delivery: { title: 'How do changes reach users?', options: ['Nothing yet', 'Type it'], why: 'The lead uses your command only after your Yes.' },
   approvals: { ...approvals, why: `${approvals.why} ${approvals.reserved}` },
   waitInBand: (title: string) => `"${title}" is in the Oh My Clawd band above the prompt. Wait for the person's press there; do not ask it in the chat.`,
+  answerInBand: (title: string) => `Or answer "${title}" in the band above the prompt.`,
   init: 'Set up Git in this folder: git init, then a first commit.',
   nameChat: (role: string) => `Name this chat "${role} <Name> Clawd": pick your own middle name, one word.`,
   setUpGit: "On Yes the lead's chat sets it up.",
@@ -1881,19 +1892,23 @@ export const ticketToolV2 = {
 const ticketSweepKinds = { dropped: 'dropped', 'older-live': 'older Live ticket', 'stale-idea': 'stale idea', 'gone-branch': 'gone branch' } as const
 const staleIdeaDays = 14
 const mergeBranchSubject = /^Merge branch(?:es)? ('[^']+'(?:(?:, | and )'[^']+')*)(?: into .+)?$/
+const mergePullSubject = /^Merge pull request #\d+ from [^/\s]+\/(\S+)$/
+export const branchesInMerge = (subject: string): string[] => {
+  const pulled = mergePullSubject.exec(subject)?.[1]
+  return pulled !== undefined ? [pulled] : Array.from(mergeBranchSubject.exec(subject)?.[1]?.matchAll(/'([^']+)'/g) ?? [], match => match[1]!)
+}
 export const ticketSweep = {
-  description: 'Sweep lists dropped tickets, older Live tickets, stale ideas and tickets whose linked branch is gone without a merge, and local branches that hold nothing new (every commit on the trunk, or only merges of it). It is read only. Before packing each release, the Director files one board ask listing the tickets and branches. Reuse id tidy and put the version from .claude-plugin/plugin.json in the title as a separate word. Use archive with an id and a reason for each ticket chosen by the person. Archive keeps the id and history in the log and refuses open tickets waiting on a decision. A branch is deleted only by a chat, after the person\'s yes.',
+  description: 'Sweep lists dropped tickets, older Live tickets, stale ideas and tickets whose linked branch is gone without a merge, and local branches that hold nothing new (every commit or its work on the trunk, or only merges of it). It is read only. Before packing each release, the Director files one board ask listing the tickets and branches. Reuse id tidy and put the version from .claude-plugin/plugin.json in the title as a separate word. Use archive with an id and a reason for each ticket chosen by the person. Archive keeps the id and history in the log and refuses open tickets waiting on a decision. A branch is deleted only by a chat, after the person\'s yes.',
   reasonLimit: 120,
   staleIdeaDays,
-  branchesInMerge: (subject: string): string[] =>
-    Array.from(mergeBranchSubject.exec(subject)?.[1]?.matchAll(/'([^']+)'/g) ?? [], match => match[1]!),
+  branchesInMerge,
   needsReason: (id: string) => `Not archived: give a reason for clearing ${id}.`,
   waiting: (id: string, decision: string) => `Not archived: ${id} is waiting on open decision ${decision}.`,
   archived: (id: string) => `${id} archived. Its id and history are kept in the ticket log.`,
   alreadyArchived: (id: string) => `${id} is already archived.`,
   none: 'No sweep candidates.',
   head: (count: number) => `${count} sweep ${count === 1 ? 'candidate' : 'candidates'}`,
-  spentHead: (count: number) => `${count} ${count === 1 ? 'branch holds' : 'branches hold'} nothing new: every commit is on the trunk, or only merges it. Delete one only after the person's yes in a chat.`,
+  spentHead: (count: number) => `${count} ${count === 1 ? 'branch holds' : 'branches hold'} nothing new: every commit or its work is on the trunk, or only merges it. Delete one only after the person's yes in a chat.`,
   spentRow: (name: string) => `${name} · nothing new`,
   kinds: ticketSweepKinds,
   droppedReason: 'The ticket was dropped.',

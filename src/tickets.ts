@@ -8,7 +8,7 @@
 
 import { TICKET_STAGES, type PausedStage, type SendVia, type Ticket, type TicketBy, type TicketEvent, type TicketStage, type Tickets, type TicketTarget } from '../types/tickets.ts'
 import type { Decision, Work, Yard, YardSetup } from '../types/yard.ts'
-import { ancestorsOf, type Cache, type GitRead } from './git/read.ts'
+import { ancestorsOf, trunksOf, type Cache, type GitRead } from './git/read.ts'
 import { linesOf } from './git/parse.ts'
 import { tryGit, type Git } from './git/run.ts'
 import type { TaggedTips, TicketHistory } from './git/ticket-history.ts'
@@ -80,6 +80,8 @@ export function parseTicketEvent(line: string): TicketEvent | undefined {
       return { kind: 'taken', ...base, ...(byOf(one.from) === undefined ? {} : { from: byOf(one.from) }) }
     case 'linked':
       return text(one.branch, 120) === '' ? undefined : { kind: 'linked', ...base, branch: text(one.branch, 120), ...(typeof one.sha === 'string' && one.sha !== '' ? { sha: one.sha.slice(0, 64) } : {}), ...(typeof one.wasAhead === 'boolean' ? { wasAhead: one.wasAhead } : {}), ...(one.gitStage === true ? { gitStage: true } : {}) }
+    case 'tip':
+      return text(one.branch, 120) === '' || typeof one.sha !== 'string' || one.sha === '' ? undefined : { kind: 'tip', ...base, id: '', branch: text(one.branch, 120), sha: one.sha.slice(0, 64), ...(typeof one.into === 'string' && one.into !== '' ? { into: one.into.slice(0, 64) } : {}) }
     case 'moved': {
       const stage = stageOf(one.stage)
       return stage === undefined ? undefined : { kind: 'moved', ...base, stage, ...(text(one.reason, 120) === '' ? {} : { reason: text(one.reason, 120) }) }
@@ -131,21 +133,143 @@ export function nextTicketId(events: readonly TicketEvent[]): string {
 // ---- Git, as the stage inference needs it --------------------------------------
 
 /** What git says of a ticket's branch. `fresh`: linked with no commits ahead of the trunk, and none since. `gone`: a linked sha with no ref now. */
-export type BranchFact = { state: 'open' | 'fresh' | 'merged' | 'gone' | 'unknown'; isOnUat?: boolean; at?: number; sha?: string }
+export type BranchFact = { state: 'open' | 'fresh' | 'merged' | 'gone' | 'unknown'; isOnUat?: boolean; at?: number; sha?: string; /** Open, with no file that differs from the trunk. */ isEmpty?: true }
+/** `start`, where the log knows whose work the linked tip held: this ticket's own, or an earlier ticket's (git-5). */
+export type BranchReader = (branch: string, linkedSha?: string, wasAhead?: boolean, start?: LinkFact['start']) => BranchFact
 
 /** Branch facts from one git read: open branches are in `read.branches`; a ref with no commits ahead is merged. */
-export function branchFacts(read: GitRead): (branch: string, linkedSha?: string, wasAhead?: boolean) => BranchFact {
-  return (branch, linkedSha, wasAhead) => {
+export function branchFacts(read: GitRead): BranchReader {
+  return (branch, linkedSha, wasAhead, start) => {
     const open = read.branches.find(one => one.name === branch)
-    if (open !== undefined && open.ahead > 0) return { state: 'open', ...(open.isOnUat === true ? { isOnUat: true } : {}), at: open.at, sha: open.sha }
+    if (open !== undefined && open.ahead > 0) return { state: 'open', ...(open.isOnUat === true ? { isOnUat: true } : {}), at: open.at, sha: open.sha, ...(open.files?.length === 0 ? { isEmpty: true } : {}) }
     const row = open ?? read.refs.find(one => (one.kind === 'head' && one.name === branch) || (one.kind === 'remote' && one.name.replace(/^[^/]+\//, '') === branch))
     if (row === undefined) return { state: linkedSha === undefined ? 'unknown' : 'gone', ...(linkedSha === undefined ? {} : { sha: linkedSha }) }
     // Linked with nothing ahead and no commits since: not started. One that had commits ahead and has none now is merged
     // (T4's fault). A line from before `wasAhead` was recorded reads as merged: backfilled links named work already done.
-    const seenMerged = read.unreleased?.some(tip => tip.name === branch && tip.sha === row.sha && tip.wasOpen)
+    const seenMerged = start === 'own' || start === undefined && read.unreleased?.some(tip => tip.name === branch && tip.sha === row.sha && tip.wasOpen)
     if (linkedSha !== undefined && row.sha === linkedSha && wasAhead === false && !seenMerged) return { state: 'fresh', sha: row.sha }
-    return { state: 'merged', at: row.at, sha: row.sha }
+    // git-2: a squash or rebase merge is released by the trunk commit that holds it, never by the branch's own tip.
+    return { state: 'merged', at: row.at, sha: read.landed?.get(row.sha) ?? row.sha }
   }
+}
+
+// ---- The branch tips the log keeps (T555) --------------------------------------
+
+type TipEvent = Extract<TicketEvent, { kind: 'tip' }>
+type LinkEvent = Extract<TicketEvent, { kind: 'linked' }>
+type Tip = { sha: string; at: number }
+export type LinkFact = {
+  branch: string; at: number; sha?: string; wasAhead?: boolean
+  /** The first link of this ticket to this branch, where it was linked to it again. */
+  from: number
+  /** The newest tip seen with work of its own since then. */
+  tip?: Tip
+  /** git-5: the last such tip before each newer ticket took the branch for another job. */
+  done: Tip[]
+  /** When a newer ticket was linked with nothing unmerged on the branch. */
+  until?: number
+  start?: 'own' | 'taken'
+}
+
+/** The trunk commit of each squash or rebase merge in the log, by the branch tip it merged. */
+export const loggedLandings = (events: readonly TicketEvent[]): Map<string, string> =>
+  new Map(events.flatMap(one => one.kind === 'tip' && one.into !== undefined ? [[one.sha, one.into] as const] : []))
+
+/** Each ticket's newest link, with what the log knows of the work on its branch. `events` are in the log's order. */
+export function linkFacts(events: readonly TicketEvent[]): Map<string, LinkFact> {
+  const branches = new Map<string, { links: LinkEvent[]; tips: TipEvent[] }>()
+  const newest = new Map<string, { link: LinkEvent; from: number; ahead: Tip[] }>()
+  const of = (branch: string) => branches.get(branch) ?? branches.set(branch, { links: [], tips: [] }).get(branch)!
+  for (const one of events) {
+    if (one.kind === 'tip') {
+      const { links, tips } = of(one.branch)
+      // A merge line may come much later than the work, after another ticket took the branch. It stands for the tip only where nothing else does.
+      if (one.into === undefined || !tips.some(tip => tip.sha === one.sha) && !links.some(link => link.sha === one.sha && link.wasAhead !== false)) tips.push(one)
+    }
+    if (one.kind !== 'linked') continue
+    of(one.branch).links.push(one)
+    const was = newest.get(one.id)
+    const isSame = was?.link.branch === one.branch
+    // A line from before `wasAhead` was recorded named work already done.
+    const ahead = one.sha !== undefined && one.wasAhead !== false ? [{ sha: one.sha, at: one.at }] : []
+    newest.set(one.id, { link: one, from: isSame ? was.from : one.at, ahead: isSame ? [...was.ahead, ...ahead] : ahead })
+  }
+  return new Map([...newest].map(([id, { link, from, ahead }]) => {
+    const { links, tips } = branches.get(link.branch)!
+    const own = [...ahead, ...tips.filter(tip => tip.at >= from)].sort((a, b) => a.at - b.at)
+    const place = links.indexOf(link)
+    const done: Tip[] = []
+    let until: number | undefined
+    for (const later of links.slice(place + 1)) {
+      if (later.id === id) continue
+      if (later.wasAhead === false) until ??= later.at
+      const last = own.findLast(tip => tip.at < later.at)
+      // Linked to the same unmerged work: the two tickets share the branch.
+      if (last !== undefined && !(later.wasAhead !== false && later.sha === last.sha)) done.push(last)
+    }
+    const isOwn = own.some(tip => tip.sha === link.sha)
+    const isTaken = links.slice(0, place).some(one => one.id !== id && (one.sha !== link.sha || one.wasAhead !== false)) ||
+      links.slice(0, place).some(one => one.id !== id) && tips.some(tip => tip.sha === link.sha && tip.at <= link.at)
+    const start = isOwn ? 'own' as const : isTaken ? 'taken' as const : undefined
+    const tip = own.at(-1)
+    return [id, { branch: link.branch, at: link.at, sha: link.sha, wasAhead: link.wasAhead, from, done,
+      ...(tip === undefined ? {} : { tip }), ...(until === undefined ? {} : { until }), ...(start === undefined ? {} : { start }) }]
+  }))
+}
+
+/** The trunk commit that holds a tip's work: the tip itself, or its squash or rebase merge. Only a commit still on the trunk counts. */
+export function landingsOf({ events, landed, ticketHistory }: Pick<TicketInputs, 'events' | 'landed' | 'ticketHistory'>): (tip: string) => string | undefined {
+  const logged = loggedLandings(events), trunk = ticketHistory?.trunk
+  return tip => trunk === undefined ? undefined : trunk.has(tip) ? tip : [landed?.get(tip), logged.get(tip)].find(into => into !== undefined && trunk.has(into))
+}
+
+/** Git's word on a ticket's branch, and the log's where the branch is gone or now carries another job. */
+export function workFact(link: LinkFact, branch: BranchReader | undefined, landedAt: (tip: string) => string | undefined, ticketHistory?: TicketHistory): BranchFact | undefined {
+  const git = branch?.(link.branch, link.sha, link.wasAhead, link.start)
+  if (git === undefined) return undefined
+  const merged = (tip: Tip | undefined): BranchFact | undefined => {
+    const sha = tip === undefined ? undefined : landedAt(tip.sha)
+    return sha === undefined ? undefined : { state: 'merged', at: tip!.at, sha }
+  }
+  const merges = ticketHistory?.merges?.get(link.branch) ?? []
+  // Git dates commits to the second.
+  const second = (at: number) => Math.floor(at / millisecondsPerSecond) * millisecondsPerSecond
+  for (const tip of link.done) {
+    const done = merged(tip)
+    if (done !== undefined) return done
+  }
+  const mergedBefore = link.until === undefined ? undefined : merges.find(one => one.at >= second(link.from) && one.at < link.until!)
+  if (mergedBefore !== undefined) return { state: 'merged', ...mergedBefore }
+  // After a squash merge the branch may take the trunk in again: commits ahead, and nothing new in them.
+  if (git.state === 'open' && git.isEmpty) return merged(link.tip) ?? git
+  if (git.state !== 'gone') return git
+  // No branch left to ask. Without proof that its work landed, a branch deleted unmerged keeps the old rules.
+  const mergedLast = merges.find(one => one.at >= second(link.tip?.at ?? link.from))
+  return merged(link.tip) ?? (mergedLast === undefined ? git : { state: 'merged', ...mergedLast })
+}
+
+/** The tip lines the log still lacks: linked branches with work of their own, and squash or rebase merges found. `at` is when git was read. */
+export function tipEvents(events: readonly TicketEvent[], read: GitRead, landed: ReadonlyMap<string, string>, by: TicketBy, at: number): TipEvent[] {
+  const archived = new Set(events.flatMap(one => one.kind === 'archived' ? [one.id] : []))
+  const linked = new Set<string>()
+  const last = new Map<string, string>()
+  const branchOf = new Map(landed.size === 0 ? [] : read.refs.flatMap(row => row.kind === 'tag' ? [] : [[row.sha, row.kind === 'head' ? row.name : row.name.replace(/^[^/]+\//, '')] as const]))
+  for (const one of events) {
+    if (one.kind !== 'linked' && one.kind !== 'tip') continue
+    if (one.kind === 'linked' && !archived.has(one.id)) linked.add(one.branch)
+    if (one.sha === undefined || one.kind === 'linked' && one.wasAhead !== true) continue
+    if (one.kind === 'linked' || one.into === undefined) last.set(one.branch, one.sha)
+    branchOf.set(one.sha, one.branch)
+  }
+  const logged = loggedLandings(events)
+  return [
+    ...read.branches.flatMap((one): TipEvent[] => one.ahead > 0 && one.files?.length !== 0 && linked.has(one.name) && last.get(one.name) !== one.sha
+      ? [{ kind: 'tip', id: '', at, by, branch: one.name, sha: one.sha }] : []),
+    ...[...landed].flatMap(([sha, into]): TipEvent[] => {
+      const branch = branchOf.get(sha)
+      return branch === undefined || logged.get(sha) === into ? [] : [{ kind: 'tip', id: '', at, by, branch, sha, into }]
+    }),
+  ]
 }
 
 // ---- Folding the log into tickets ----------------------------------------------
@@ -158,14 +282,15 @@ export type TicketInputs = {
   /** Every decision now, open or not (the ones that carry a ticket id, and git's, are read). */
   decisions: readonly Decision[]
   work: readonly Work[]
-  branch?: (branch: string, linkedSha?: string, wasAhead?: boolean) => BranchFact
+  branch?: BranchReader
   tagged?: TaggedTips
+  /** Squash and rebase merges this chat found, by branch tip; the log holds the others. */
+  landed?: ReadonlyMap<string, string>
   ticketHistory?: TicketHistory
 }
 
 type Fact = { at: number; stage: TicketStage }
 type GitStage = { stage: TicketStage; at?: number; sha?: string; unsure?: string }
-type LinkFact = { at: number; sha?: string; wasAhead?: boolean }
 type Pause = { at: number; stage?: PausedStage }
 
 export function releaseTagsFor(sha: string, history?: TicketHistory, older?: TaggedTips): ReadonlyMap<string, number | undefined> | undefined {
@@ -181,12 +306,12 @@ function laneRelease(tags: ReturnType<typeof releaseTagsFor>, lane: string | und
   return { at: first }
 }
 
-function applyGitStage(ticket: Ticket, input: TicketInputs, link?: LinkFact, pause?: Pause, releases = true): void {
+function applyGitStage(ticket: Ticket, input: TicketInputs, landedAt: (tip: string) => string | undefined, link?: LinkFact, pause?: Pause, releases = true): void {
   if (pause?.stage !== undefined) {
     Object.assign(ticket, pause.stage)
     return
   }
-  const git = ticket.branch === undefined ? undefined : input.branch?.(ticket.branch, link?.sha, link?.wasAhead)
+  const git = link === undefined ? undefined : workFact(link, input.branch, landedAt, input.ticketHistory)
   if (pause !== undefined && link && link.at > pause.at) return
   let seen: GitStage | undefined
   const usableTip = git?.sha !== undefined && !input.ticketHistory?.reverted?.has(git.sha)
@@ -294,8 +419,8 @@ export function ticketsOf(input: TicketInputs): Tickets {
   const facts = new Map<string, Fact[]>()
   const mockUps = new Map<string, number>()
   const sentLast = new Map<string, TicketEvent & { kind: 'sent' }>()
-  /** Each ticket's branch tip when linked. */
-  const links = new Map<string, LinkFact>()
+  const links = linkFacts(input.events)
+  const landedAt = landingsOf(input)
   const pauses = new Map<string, Pause>()
   let orchestrator: Tickets['orchestrator']
   for (const one of ticketTimeline(input)) {
@@ -334,7 +459,6 @@ export function ticketsOf(input: TicketInputs): Tickets {
       ticket.branch = one.branch
       if (one.sha !== undefined) ticket.tip = one.sha
       else delete ticket.tip
-      links.set(one.id, { at: one.at, sha: one.sha, wasAhead: one.wasAhead })
       // Older links carried a stage implicitly. New links use the ahead fact from git.
       if (one.gitStage !== true) mine.push({ at: one.at, stage: 'building' })
     } else if (one.kind === 'moved') {
@@ -377,13 +501,13 @@ export function ticketsOf(input: TicketInputs): Tickets {
     ticket.stage = newest.stage
     ticket.stageSince = newest.at
 
-    applyGitStage(ticket, input, links.get(ticket.id), pauses.get(ticket.id))
+    applyGitStage(ticket, input, landedAt, links.get(ticket.id), pauses.get(ticket.id))
     if (ticket.stage === 'live') {
       // Reconstruct the same Review fact on a cold reading, including a named trunk commit.
       const prior = mine.findLast(fact => fact.stage !== 'live')
       if (prior) {
         const untagged = { ...ticket, stage:prior.stage, stageSince:prior.at }
-        applyGitStage(untagged, input, links.get(ticket.id), pauses.get(ticket.id), false)
+        applyGitStage(untagged, input, landedAt, links.get(ticket.id), pauses.get(ticket.id), false)
         if (untagged.stage === 'review') ticket.reviewSince = untagged.stageSince
       }
     }
@@ -422,6 +546,7 @@ export const TICKET_SCHEMA = {
   properties: {
     action: { type: 'string', enum: ['add', 'take', 'link', 'move', 'lane', 'park', 'drop', 'orchestrate', 'waits', 'archive', 'sweep'], description: ticketTool.action },
     name: { type: 'string', description: guidedWords.name },
+    guide: { type: 'string', enum: [guidedWords.guide.options[1]], description: guidedWords.skipHint },
     project: { type: 'string', description: ticketTool.project },
     lanes: { type: 'array', items: { type: 'string' }, description: ticketTool.lanes },
     id: { type: 'string', description: ticketTool.id },
@@ -513,21 +638,27 @@ export async function mergedSweepTickets(git: Git, cwd: string, cache: Cache, re
   ctx: Pick<SweepContext, 'tickets' | 'branches' | 'events'>, ticketHistory: TicketHistory | undefined): Promise<ReadonlySet<string>> {
   const missing = ctx.tickets.list.filter(ticket => missingBranch(ticket, ctx.branches) !== undefined)
   if (missing.length === 0 || !read.trunkSha) return new Set()
-  const links = new Map(ctx.events.flatMap(event => event.kind === 'linked' ? [[event.id, event] as const] : []))
-  const tips = new Map<string, string>()
+  const links = linkFacts(ctx.events)
+  const landings = new Map([...loggedLandings(ctx.events), ...cache.landed])
+  const tips: { id: string; sha: string }[] = []
   for (const ticket of missing) {
     const link = links.get(ticket.id)
-    if (link?.sha !== undefined && link.wasAhead !== false && /^[0-9a-f]{40,64}$/.test(link.sha)) tips.set(ticket.id, link.sha)
+    for (const tip of new Set([link?.wasAhead === false ? undefined : link?.sha, link?.tip?.sha])) {
+      if (tip !== undefined && /^[0-9a-f]{40,64}$/.test(tip)) tips.push({ id: ticket.id, sha: landings.get(tip) ?? tip })
+    }
   }
-  const trunk = read.refs.find(ref => ref.ref === `refs/heads/${read.trunk}`)?.sha ?? read.trunkSha
-  const reachable = await ancestorsOf({ git }, cwd, cache, [...tips.values()], trunk)
-  const merged = new Set([...tips].filter(([, tip]) => reachable.get(tip) === true).map(([id]) => id))
+  const trunks = trunksOf(read)
+  const merged = new Set<string>()
+  for (const trunk of trunks) {
+    const reachable = await ancestorsOf({ git }, cwd, cache, tips.filter(tip => !merged.has(tip.id)).map(tip => tip.sha), trunk)
+    for (const { id, sha } of tips) if (reachable.get(sha) === true) merged.add(id)
+  }
   const candidates = missing.filter(ticket => !merged.has(ticket.id))
   if (candidates.length === 0) return merged
 
   // A squash, rebase or cherry-pick can land the work under a different SHA.
   // A link made before any work started only records the trunk's base.
-  const history = await tryGit({ git }, ['log', '--merges', '--format=%ct%x09%s', trunk, '--'], cwd)
+  const history = await tryGit({ git }, ['log', '--merges', '--format=%ct%x09%s', ...trunks, '--'], cwd)
   const mergedBranches = new Map<string, number>()
   if (history.exitCode === 0) for (const line of linesOf(history.stdout)) {
     const [seconds, subject = ''] = line.split('\t', 2)

@@ -3,7 +3,7 @@ import type { Yard } from '../types/yard.ts'
 import { readOnlyGitEnv, settlesWithin, type Io, type GitRun } from '../src/git/run.ts'
 import { linesOf, tellPlatform } from '../src/git/parse.ts'
 import { tellTextPlatform } from '../src/layout/text-width.ts'
-import { ancestorsOf, isInsideAny, newCache, readGit, type Cache, type GitRead, type ReadFailed } from '../src/git/read.ts'
+import { ancestorsOf, isInsideAny, landedTips, newCache, readGit, slash, treeContaining, type Cache, type GitRead, type ReadFailed } from '../src/git/read.ts'
 import { readTicketCommits, type TaggedTips, type TicketHistory } from '../src/git/ticket-history.ts'
 import { buildYard, failedYard, firstStartOf, withSetup, yardEvents } from '../src/model.ts'
 import { hearDeploy, type DeployLandings } from '../src/deploy.ts'
@@ -23,11 +23,11 @@ import { untrackedBranch } from '../src/untracked.ts'
 import { freshWatch, hasOpenAsk, needsNudge, textLeavesWait, toolLeavesWait, toolWait, type TurnWatch } from '../src/waitnudge.ts'
 import { batchesOf, inboxOf, isDirectorChat, isModRepo, parseSeen, parseSnapMeta, SEEN_FILE, seenText, shortId, snapFiles, snapFolderName, unseenSnaps, versionOf, type Shown, type Snap, type SnapSource } from '../src/snaps.ts'
 import { answerIs, appDelivery, askedEvent, askOf, claimedDeliveryMessage, closeConflictingProduction, CONFIRM_IN_CHAT, deliveryNeedsGit, foldWaits, shortName, filedText, logName, mergeLogs, opensCard, ownAsks, pressMessage, pressPlan, productionCardClose, cardDismissed, prunedLines, quietAnswers, readWaitKey, retireGoneDeliveries, samePress, startedWaits, supersededWaits, openQuestions, withCardText, signalboxFolder, signalboxLines, uniqueWait, versionedAsk, waitingDeliveries, waitId, waitKey, waitVersion, wakeForPress, type AskedEvent, type By, type DecisionEvent, type PressEvent } from '../src/decisions.ts'
-import { answeredFact, branchFacts, briefingOf, candidatesOf, commandOf, firstReleaseAt, goKey, hasNoButtons, heldCandidates, heldPresses, isClosedAsk, HOLD_MS, yardListText, mergedSweepTickets, mergeTicketLogs, planAnswer, pressBriefing, sentEvent, startAsksClosed, ticketAction, ticketAnswerText, ticketBranch, ticketBranches, ticketHistorySince, ticketsOf, ticketsOnFrom, ticketToolAction, TICKET_SCHEMA, type Command, type ToolContext, type Told } from '../src/tickets.ts'
+import { answeredFact, branchFacts, briefingOf, candidatesOf, commandOf, firstReleaseAt, goKey, hasNoButtons, heldCandidates, heldPresses, isClosedAsk, HOLD_MS, landingsOf, linkFacts, loggedLandings, workFact, tipEvents, yardListText, mergedSweepTickets, mergeTicketLogs, planAnswer, pressBriefing, sentEvent, startAsksClosed, ticketAction, ticketAnswerText, ticketBranch, ticketBranches, ticketHistorySince, ticketsOf, ticketsOnFrom, ticketToolAction, TICKET_SCHEMA, type Command, type ToolContext, type Told } from '../src/tickets.ts'
 import type { Ticket, TicketBy, TicketEvent, TicketRider, Tickets, TicketTarget } from '../types/tickets.ts'
 import { askEntry, branchEntries, cappedLines, chatEntries, chatEntry, committers, digestOf, eventCount, gitEntries, goneBranches, helperStarted, isDigestEntry, launchedHelperId, launchedSessionId, LOG_SHOWN, mergeSharedLogs, parseLogEntry, routineEntry, sameLog, ticketEntry, updateLogLines, worldEntries, type GitTips, type LogEntry } from '../src/sharedlog.ts'
 import { helperLaunchTicket, openHelperTickets, type HelperTickets } from '../src/ticket-workers.ts'
-import { orchestratorEvent, sessionRows, sessionsOf, type AppSession } from '../src/roster.ts'
+import { orchestratorEvent, orchestratorOf, sessionRows, sessionsOf, steererOf, type AppSession } from '../src/roster.ts'
 import { isDesktopId, resolveStoredSessions, sessionIdOf } from '../src/session-ids.ts'
 import { readCrewTitles, type TitleCache } from './crew-titles.ts'
 import { scanTranscript } from './transcript.ts'
@@ -46,7 +46,7 @@ import { readCodex } from './codex.ts'
 // read or drawn is in src/.
 
 /** What the pane draws: the live Yard, or none yet. */
-type TicketGit = { ticketHistory?: TicketHistory; tagged?: TaggedTips }
+type TicketGit = { ticketHistory?: TicketHistory; tagged?: TaggedTips; landed?: ReadonlyMap<string, string> }
 type Held = TicketGit & { cwd: string; fingerprint: string; read: GitRead | ReadFailed; yard?: Yard; key?: string; gitProblem?: string }
 
 let held: Held | undefined
@@ -56,7 +56,7 @@ let runningSince = 0
 let refreshRun = 0
 /** T343: replaced by a reload or a store reset; a git read that began before it may not log its git events. Never tied to refreshRun (T214 replacements still log). */
 let logReset: object = {}
-let again: { force: boolean } | undefined
+let again: { force: boolean; at?: string } | undefined
 let beats = 0
 const caches = new Map<string, Cache>()
 let codexCache: CodexCache = new Map()
@@ -357,14 +357,16 @@ export async function refresh($: EngineInterface, force = false, interactive?: b
       const now = await $.clock.now()
       if (identitySession === current) seekIdentity($, id, now)
     })
+    await noteFolder($)
   }
   return refreshGit($, force)
 }
 
-async function refreshGit($: EngineInterface, force: boolean): Promise<void> {
+/** `at`: another folder than the chat's own, read for a helper's call. */
+async function refreshGit($: EngineInterface, force: boolean, at?: string): Promise<void> {
   if (running !== undefined) {
     if (Date.now() - runningSince < thresholds.refreshStuckMs) {
-      again = { force: force || again?.force === true }
+      again = { force: force || again?.force === true, at: at ?? again?.at }
       return running
     }
     // T214: start cold so the stuck read's cached worktrees are left behind too.
@@ -372,12 +374,12 @@ async function refreshGit($: EngineInterface, force: boolean): Promise<void> {
   }
   const run = ++refreshRun
   running = (async () => {
-    let asked: { force: boolean } | undefined = { force }
+    let asked: typeof again = { force, at }
     while (asked !== undefined && run === refreshRun) {
       again = undefined
       try {
         runningSince = Date.now()
-        await readOnce($, asked.force, run)
+        await readOnce($, asked.force, run, asked.at)
       } catch {
         // Nothing the mod does may break the chat; the next refresh tries again.
       }
@@ -389,9 +391,30 @@ async function refreshGit($: EngineInterface, force: boolean): Promise<void> {
   return running
 }
 
+/**
+ * T556: where the chat itself is. In a helper's hook `$.session.cwd()` is the helper's own folder, so each hook and timer of the
+ * chat notes its folder first, and a folder a helper was seen in counts as the chat's move only when one of those says so.
+ */
+let chatAt: string | undefined
+const helperFolders = new Set<string>()
+
+/** Called first in a hook or a timer: `helper` is the id of the helper whose hook it is. */
+export async function noteFolder($: EngineInterface, helper?: string): Promise<void> {
+  try {
+    const cwd = await $.session.cwd() ?? ''
+    if (helper === undefined) chatAt = cwd
+    else helperFolders.add(cwd)
+  } catch {}
+}
+
+function ownFolder(cwd: string): string {
+  if (chatAt === undefined || !helperFolders.has(cwd)) chatAt = cwd
+  return chatAt
+}
+
 // An empty answer is a chat without a folder. A refusal leaves the folder unknown.
 async function chatFolder($: EngineInterface): Promise<string | undefined> {
-  try { return await $.session.cwd() ?? '' } catch { return undefined }
+  try { return ownFolder(await $.session.cwd() ?? '') } catch { return undefined }
 }
 
 /**
@@ -409,22 +432,28 @@ function learnPlatform($: EngineInterface): Promise<void> {
   })()
 }
 
-async function readOnce($: EngineInterface, force: boolean, run: number): Promise<void> {
+function gitIo($: EngineInterface): Pick<Io, 'git' | 'scratch'> {
+  return {
+    git: (argv, at, env) => runGit($, argv, at, env),
+    scratch: avoid => scratchObjects($, avoid),
+  }
+}
+
+async function readOnce($: EngineInterface, force: boolean, run: number, at?: string): Promise<void> {
   await learnPlatform($)
   const reset = logReset
   const identity = identitySession
-  const folder = await chatFolder($)
+  const folder = at ?? await chatFolder($)
   const cwd = folder ?? ''
   let now = Date.now()
   try { now = await $.clock.now() } catch {}
   let cache = caches.get(cwd)
   if (cache === undefined) caches.set(cwd, (cache = newCache()))
   const io: Io = {
-    git: (argv, at, env) => runGit($, argv, at, env),
+    ...gitIo($),
     readFile: path => optionalText($, path),
     stat: path => statOf($, path),
     list: path => namesIn($, path),
-    scratch: avoid => scratchObjects($, avoid),
   }
   const first = (held?.yard?.tickets?.list ?? []).flatMap(t => t.state === 'open' && t.stage !== 'live' && t.branch !== undefined ? [t.branch] : [])
   let switchRead: Promise<boolean> | undefined
@@ -433,14 +462,16 @@ async function readOnce($: EngineInterface, force: boolean, run: number): Promis
     if (!force && held?.read.ok && storeCommon === common) return
     switchRead = loadSwitch($, { cwd, common })
     void switchRead.then(async on => {
-      if (on && await chatFolder($) === cwd && identity === identitySession && run === refreshRun) await registerTicketTool($)
+      if (on && (at ?? await chatFolder($)) === cwd && identity === identitySession && run === refreshRun) await registerTicketTool($)
     }).catch(() => undefined)
   }
+  // A squash merge another chat saw stays merged here, also after later edits on the trunk.
+  const landed = async (common: string) => loggedLandings(held?.read.ok && storeCommon === common ? ticketEvents : await loadTickets($, { cwd, common }))
   const measured: GitRead | ReadFailed = folder === undefined
     ? { ok: false, why: readWords.couldNotRead, fingerprint: 'no-cwd', processes: 0 }
     : folder === ''
     ? { ok: false, why: readWords.outside, fingerprint: 'outside', processes: 0, outside: true }
-    : await readGit(io, cwd, now, cache, { force: force || held?.cwd !== cwd || held?.gitProblem !== undefined, first, onRepo })
+    : await readGit(io, cwd, now, cache, { force: force || held?.cwd !== cwd || held?.gitProblem !== undefined, first, onRepo, landed })
       .catch((error: unknown): ReadFailed => {
         const why = reasonOf(error)
         return { ok: false, why, fingerprint: `failed:${why}`, processes: 0 }
@@ -450,7 +481,7 @@ async function readOnce($: EngineInterface, force: boolean, run: number): Promis
   const coldGuide = guideStarted && measured.ok && !measured.hasTrackFile && (!held?.read.ok || held.cwd !== cwd)
   const codexRead = measured.ok ? readCodex($, measured, now, sessionCache, checkedAt) : undefined
   const runs = coldGuide ? undefined : await codexRead
-  const confirmed = await chatFolder($)
+  const confirmed = at ?? await chatFolder($)
   if (run !== refreshRun) return
   if (confirmed !== folder) {
     again = { force: true }
@@ -487,8 +518,8 @@ async function readOnce($: EngineInterface, force: boolean, run: number): Promis
   const [events, on] = initial ?? [differentRepo ? [] : ticketEvents, !differentRepo && ticketsOn]
   const ticketGit = read.ok && on
     ? await readTicketGit($, cwd, cache, read, now, events, differentRepo ? [] : logEvents, differentRepo ? undefined : previous)
-    : !differentRepo ? { ticketHistory: previous?.ticketHistory, tagged: previous?.tagged } : {}
-  const latest = await chatFolder($)
+    : !differentRepo ? { ticketHistory: previous?.ticketHistory, tagged: previous?.tagged, landed: previous?.landed } : {}
+  const latest = at ?? await chatFolder($)
   if (run !== refreshRun) return
   if (latest !== folder) {
     again = { force: true }
@@ -524,6 +555,7 @@ async function readOnce($: EngineInterface, force: boolean, run: number): Promis
     }
   }
   if (firstRead) compose(now)
+  await quietly(() => noteTips($, read, cache.landed, { cwd, common: read.common }, now))
   const gitEvents = before?.ok && before.common === read.common && before.fingerprint !== read.fingerprint
     ? await gitLogEntries(io, cache, before, read, now)
     : []
@@ -537,11 +569,11 @@ function compose(now: number, isTick = false): void {
   if (held === undefined) return
   // Log writes can resume with a timestamp taken before a newer compose.
   if (held.yard) now = Math.max(now, held.yard.at)
-  const { read, cwd, tagged, ticketHistory } = held
+  const { read, cwd, tagged, ticketHistory, landed } = held
   const name = cwd.replace(/\\/g, '/').split('/').filter(Boolean).at(-1) ?? 'repository'
   const previousCodex = new Map(held.yard?.actors.filter(actor => actor.codexPose !== undefined).map(actor => [actor.id, actor] as const))
   const yard: Yard & { helperTickets?: HelperTickets } = read.ok
-    ? buildYard(read, now, { setup, setupOwner, chatName: nameOfThisChat(session) ?? words.thisChat, ...(janitorText === undefined ? {} : { janitorLog: janitorText }), tickets: { isOn: ticketsOn, events: ticketEvents, tagged, ticketHistory }, people: { crew, beats: others, recordedBeats, session, observer, cwd, events: logEvents, sharedLog: sharedLaunches, helperTickets, parentSession, sessions: appSessions, transcriptTitles, codex: codexCommon === read.common ? codex : [], previousCodex } })
+    ? buildYard(read, now, { setup, setupOwner, chatName: nameOfThisChat(session) ?? words.thisChat, ...(janitorText === undefined ? {} : { janitorLog: janitorText }), tickets: { isOn: ticketsOn, events: ticketEvents, tagged, ticketHistory, landed }, people: { crew, beats: others, recordedBeats, session, observer, cwd, events: logEvents, sharedLog: sharedLaunches, helperTickets, parentSession, sessions: appSessions, transcriptTitles, codex: codexCommon === read.common ? codex : [], previousCodex } })
     : failedYard(read, now, name, cwd)
   if (yard.helperTickets !== undefined) helperTickets = yard.helperTickets
   const common = setupCommon(read, cwd)
@@ -650,10 +682,15 @@ let identitySession: object | undefined = {}
 type IdentityRead = { work: Promise<boolean>; pollAt?: number }
 let identityReading: IdentityRead | undefined
 let identityRetryAt = -Infinity
+/** The first background lookup of this session's id that missed. */
+let identityMissedAt: number | undefined
 let userIdentityRetryAt = -Infinity
 let userIdentityWait: Promise<boolean> | undefined
 const identityTimers = new Set<() => void>()
 let chatName: string | undefined
+
+/** Whether this chat's own desktop id is known. */
+export const isNamed = (): boolean => session !== undefined
 
 /** Applies one event's change to the crew, then redraws if what is drawn changed. */
 export async function crewDid($: EngineInterface, change: (crew: Crew, now: number) => Crew): Promise<void> {
@@ -954,6 +991,7 @@ function setHeartbeatSession(id: string, restarted = false, keepIdentityWait?: (
   }
   stopIdentity(keepIdentityWait)
   identityRetryAt = -Infinity
+  identityMissedAt = undefined
   userIdentityRetryAt = -Infinity
   heartbeatEnded = false
   heartbeatStartedAt = undefined
@@ -1121,7 +1159,10 @@ function seekIdentity($: EngineInterface, cli: string, now: number, byUser = fal
         identityReading = undefined
         if (session === undefined && reading.pollAt !== undefined) {
           if (byUser) seekIdentity($, cli, reading.pollAt)
-          else identityRetryAt = reading.pollAt + identityLimits.retryMs
+          else {
+            const at = reading.pollAt, first = identityMissedAt ??= at
+            identityRetryAt = identityLimits.earlyMs.map(ms => first + ms).find(due => due > at) ?? at + identityLimits.retryMs
+          }
         }
       }
     }
@@ -1256,7 +1297,8 @@ async function readJanitor($: EngineInterface): Promise<void> {
   janitorSeen = text === undefined ? undefined : seen
 }
 
-type Repo = { cwd: string; common: string }
+/** `helper`: the folder of the helper that made the call, in another worktree of the same repository. */
+type Repo = { cwd: string; common: string; helper?: { cwd: string; branch?: string } }
 
 // A new folder keeps the same external store key when its lead initializes Git.
 function setupCommon(read: GitRead | ReadFailed, cwd: string): string | undefined {
@@ -1274,10 +1316,47 @@ async function currentRepo($: EngineInterface, forSetup = false): Promise<Repo |
   if (cwd !== undefined) return repoAtFolder($, cwd, forSetup)
 }
 
-async function repoAtFolder($: EngineInterface, cwd: string, forSetup = false): Promise<Repo | undefined> {
-  if (held?.cwd !== cwd || held.fingerprint === 'no-cwd') await refreshGit($, true)
+async function repoAtFolder($: EngineInterface, cwd: string, forSetup = false, at?: string): Promise<Repo | undefined> {
+  if (!isReadAt(cwd)) await refreshGit($, true, at)
   const repo = repoOfHeld(forSetup)
   if (repo !== undefined && await stillHere($, repo)) return repo
+}
+
+/** A helper's own folder, when it is in the repository that is read. */
+async function helperPlace($: EngineInterface, cwd: string): Promise<Repo['helper']> {
+  const read = held?.read
+  if (!read?.ok) return
+  const ran = await runGit($, ['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd).catch(() => undefined)
+  if (ran?.exitCode !== 0 || slash(linesOf(ran.stdout)[0] ?? '') !== read.common) return
+  const branch = treeContaining(read.worktrees, cwd)?.branch
+  return { cwd, ...(branch === undefined ? {} : { branch }) }
+}
+
+/**
+ * Where a helper's ask, close or ticket call belongs: its own folder's repository. In another worktree of the chat's repository
+ * that is the same store, so the chat's own read stays; another repository is read for the call.
+ */
+async function repoOfHelper($: EngineInterface, forSetup = false): Promise<Repo | undefined> {
+  const cwd = await $.session.cwd() ?? ''
+  helperFolders.add(cwd)
+  const repo = await currentRepo($, forSetup)
+  if (cwd === chatAt) return repo
+  const helper = repo && await helperPlace($, cwd)
+  if (repo && helper) return { ...repo, helper }
+  await running // a read of the chat's own folder goes first
+  return repoAtFolder($, cwd, forSetup, cwd)
+}
+
+const isHelpers = (input: unknown): boolean => (input as { agentId?: unknown } | null | undefined)?.agentId !== undefined
+
+const isReadAt = (cwd: string) => held?.cwd === cwd && held.fingerprint !== 'no-cwd'
+
+/** T560: for a hook that holds a message or a call. Until this folder's first git read is done it waits only briefly, and `work` finishes behind it. */
+export async function briefly<T>($: EngineInterface, work: () => Promise<T>): Promise<T | 'unread'> {
+  const cwd = await chatFolder($)
+  const isRead = cwd === undefined || isReadAt(cwd)
+  const done = work()
+  return isRead || await settlesWithin(done, thresholds.hookHoldMs, (ms, run) => $.clock.after(ms, run)) ? done : 'unread'
 }
 
 async function readOfChat($: EngineInterface): Promise<GitRead | ReadFailed | undefined> {
@@ -1301,6 +1380,13 @@ async function firstStartToolReply($: EngineInterface, fallback: string): Promis
 
 export async function firstStartCommandReply($: EngineInterface, text: string, failed = false): Promise<string> {
   const read = await readOfChat($)
+  const tabs = guideTabs()
+  // T557: before Git the guide opens no tab, so the steps stand here, and the guide's question in the band.
+  if (held && !held.read.ok && tabs?.managed && !tabs.yard) {
+    const ask = held.yard?.decisions.find(one => one.setup && one.answer === undefined && one.settledAt === undefined)
+    const steps = read?.ok === false ? firstStartOf(read)?.body : undefined
+    return [...steps ?? [readWords.couldNotRead], ...(ask ? [guidedWords.answerInBand(ask.title)] : [])].join('\n')
+  }
   if (read === undefined) return text
   if (!read.ok) {
     if (read.outside && (setupOwner?.guided || !held?.cwd)) return text
@@ -1314,7 +1400,7 @@ export async function firstStartCommandReply($: EngineInterface, text: string, f
 async function stillHere($: EngineInterface, repo: Repo): Promise<boolean> {
   // Final checks must propagate a refusal so a pending write can be cancelled.
   const cwd = await $.session.cwd() ?? ''
-  return cwd === repo.cwd && held?.cwd === cwd && setupCommon(held.read, cwd) === repo.common
+  return (ownFolder(cwd) === repo.cwd || cwd === repo.cwd) && held?.cwd === repo.cwd && setupCommon(held.read, repo.cwd) === repo.common
 }
 
 /** This repository's heartbeat folder, outside it: <.claude>/oh-my-clawd/<repo key>. */
@@ -1448,7 +1534,8 @@ async function publish($: EngineInterface, isBeat = false, isEnd = false, expect
   if (heartbeatEnded && !isEnd) return
   if (isEnd && heartbeatWriting !== undefined) await heartbeatWriting
   const repo = repoOfHeld()
-  if (held?.yard === undefined || repo === undefined) return 'blocked'
+  // A folder read for a helper's call is not the chat's.
+  if (held?.yard === undefined || repo === undefined || repo.cwd !== await chatFolder($)) return 'blocked'
   const dir = await beatFolder($, repo)
   if (dir === undefined || !await stillHere($, repo)) return 'blocked'
   const version = (await modVersion($)) ?? undefined
@@ -1637,6 +1724,7 @@ export async function checkStore($: EngineInterface, onTimer = false): Promise<v
   const identity = identitySession
   polling = true
   try {
+    if (onTimer) await noteFolder($)
     const cli = await $.session.id()
     setHeartbeatSession(cli)
     const now = await $.clock.now()
@@ -1671,7 +1759,7 @@ export async function checkStore($: EngineInterface, onTimer = false): Promise<v
       await show($, now, true)
       return
     }
-    if (guideStarted && !setupOwner && !setupRun.settings) await firstSetup($)
+    if (guideStarted && (!setupOwner && !setupRun.settings || isGuideLeft())) await firstSetup($)
     else if (guideNeedsSync(repo)) await syncGuide($, repo)
     if (!held?.read.ok && !setupOwner?.guided) return
     if (!typedCaughtUp && session !== undefined && !typedScanInFlight && now >= nextTypedScanAt) void catchUpTyped($, repo, now)
@@ -1718,9 +1806,9 @@ async function readSetup($: EngineInterface, dir: string, common: string, hasTra
   if (hasTracks && !saved && setup?.steer !== false) await ensureSetupOwner($, common, dir)
 }
 
-function ensureSetupOwner($: EngineInterface, common: string, dir: string): Promise<void> {
+function ensureSetupOwner($: EngineInterface, common: string, dir: string, replaces?: string): Promise<void> {
   if (setupClaim !== undefined) return setupClaim
-  const attempt = claimSetup($, common, dir).finally(() => {
+  const attempt = claimSetup($, common, dir, replaces).finally(() => {
     if (setupClaim === attempt) setupClaim = undefined
   })
   setupClaim = attempt
@@ -1738,6 +1826,28 @@ async function publishStoreFile($: EngineInterface, dir: string, path: string, t
       + 'catch { exit 1 } finally { [IO.File]::Delete($tmp) }']
     : ['sh', '-c', 'mkdir -p "$OMC_SETUP_DIR" && tmp=$(mktemp "$OMC_SETUP_DIR/.claim.XXXXXX") || exit 1; '
       + 'trap \'rm -f "$tmp"\' 0; printf %s "$OMC_SETUP_CLAIM" > "$tmp" && ln "$tmp" "$OMC_SETUP_PATH"']
+  const result = await $.process.run(argv, { env, timeoutMs: setupClaimTimeoutMs })
+  return result.exitCode === 0
+}
+
+/**
+ * T557: replaces a claim only while it still reads `was`. The old claim is moved aside first, which one chat alone can do, and the
+ * new one is published like any first claim. A run cut off in between leaves no claim, so the next chat files its own.
+ */
+async function replaceStoreFile($: EngineInterface, dir: string, path: string, was: string, text: string): Promise<boolean> {
+  const env = { OMC_SETUP_DIR: dir, OMC_SETUP_PATH: path, OMC_SETUP_WAS: was, OMC_SETUP_CLAIM: text }
+  const argv = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)
+    ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+      '$tmp = [IO.Path]::Combine($env:OMC_SETUP_DIR, [Guid]::NewGuid().ToString()); $old = $tmp + ".old"; '
+      + 'try { if ([IO.File]::ReadAllText($env:OMC_SETUP_PATH) -cne $env:OMC_SETUP_WAS) { exit 1 }; '
+      + '[IO.File]::WriteAllText($tmp, $env:OMC_SETUP_CLAIM); [IO.File]::Move($env:OMC_SETUP_PATH, $old); '
+      + 'if ([IO.File]::ReadAllText($old) -cne $env:OMC_SETUP_WAS) { [IO.File]::Move($old, $env:OMC_SETUP_PATH); exit 1 }; '
+      + '[IO.File]::Move($tmp, $env:OMC_SETUP_PATH) } '
+      + 'catch { exit 1 } finally { [IO.File]::Delete($tmp); [IO.File]::Delete($old) }']
+    : ['sh', '-c', 'was() { [ "$(cat "$1")" = "$OMC_SETUP_WAS" ]; }; was "$OMC_SETUP_PATH" || exit 1; '
+      + 'tmp=$(mktemp "$OMC_SETUP_DIR/.claim.XXXXXX") || exit 1; trap \'rm -f "$tmp" "$tmp.old"\' 0; '
+      + 'printf %s "$OMC_SETUP_CLAIM" > "$tmp" && mv "$OMC_SETUP_PATH" "$tmp.old" || exit 1; '
+      + 'was "$tmp.old" || { ln "$tmp.old" "$OMC_SETUP_PATH"; exit 1; }; ln "$tmp" "$OMC_SETUP_PATH"']
   const result = await $.process.run(argv, { env, timeoutMs: setupClaimTimeoutMs })
   return result.exitCode === 0
 }
@@ -1766,7 +1876,7 @@ async function priorGuide($: EngineInterface, repo: Repo, currentDir: string, id
   }
 }
 
-async function claimSetup($: EngineInterface, common: string, dir: string): Promise<void> {
+async function claimSetup($: EngineInterface, common: string, dir: string, replaces?: string): Promise<void> {
   try {
     const repo = repoOfHeld(true)
     if (repo?.common !== common) return
@@ -1775,16 +1885,57 @@ async function claimSetup($: EngineInterface, common: string, dir: string): Prom
     if (by === undefined) return
     const at = await $.clock.now()
     if (storeCommon !== common) return
-    const guided = !(held?.read.ok && held.read.hasTrackFile) && !setupRun.settings
+    const guided = replaces !== undefined || !(held?.read.ok && held.read.hasTrackFile) && !setupRun.settings
     const prior = guided ? await priorGuide($, repo, dir, by.session) : undefined
     const openedWithFiles = prior?.openedWithFiles ?? (!!repo.cwd &&
       (await namesIn($, repo.cwd))?.some(name => name !== '.git') === true)
     const claim = JSON.stringify({ session: by.session, name: by.name, at,
       ...(guided ? { guided: true, openedWithFiles, carried: prior?.carried } : {}) })
     if (!await stillHere($, repo)) return
-    await publishStoreFile($, `${dir}/setup`, setupOwnerPath(dir), claim)
+    if (replaces === undefined) await publishStoreFile($, `${dir}/setup`, setupOwnerPath(dir), claim)
+    else {
+      await replaceStoreFile($, `${dir}/setup`, setupOwnerPath(dir), replaces, claim)
+      storeCache.delete(setupOwnerPath(dir))
+    }
     await readSetup($, dir, common)
   } catch {}
+}
+
+/** T557: another chat owns the guide, and nobody has answered its first question yet. */
+function isGuideElsewhere(): boolean {
+  return session !== undefined && !!setupOwner?.guided && setupOwner.session !== session && !setupOwner.carried && currentGuideStep() === 'guide'
+}
+
+/**
+ * T557: nobody can answer an unanswered guide in an archived chat, so the next chat takes it. Where tickets are on, the person has
+ * begun without the guide: taking it would close the tabs they work in and hold back their lead.
+ */
+function isGuideLeft(): boolean {
+  return !ticketsOn && isGuideElsewhere() && appSessions.some(one => one.session === setupOwner?.session && one.isArchived)
+}
+
+/** Moves an unanswered guide to this chat; false when it was answered or taken meanwhile. */
+async function takeGuide($: EngineInterface, repo: Repo): Promise<boolean> {
+  const dir = await beatFolder($, repo)
+  const claim = dir && await optionalText($, setupOwnerPath(dir))
+  if (!dir || !claim) return false
+  storeCache.delete(setupOwnerPath(dir))
+  await readSetup($, dir, repo.common)
+  if (isGuideElsewhere()) await ensureSetupOwner($, repo.common, dir, claim)
+  return !!setupOwner?.guided && setupOwner.session === session
+}
+
+/** Takes the guide and saves the press that starts it as one step, so no poll asks the question again in between. Undefined: another chat was first. */
+function startGuideHere($: EngineInterface, repo: Repo, id: string, version: number, events: readonly DecisionEvent[], now: number): Promise<boolean | undefined> {
+  const next = setupWriting.then(async () => {
+    const isTaken = await takeGuide($, repo)
+    await readLog($, repo)
+    const wait = foldWaits(logEvents).get(id)
+    if (!isTaken || !wait || wait.answered || wait.closed || waitVersion(wait.asked) !== version) return
+    return appendLog($, events, now, repo)
+  })
+  setupWriting = next.catch(() => undefined)
+  return next
 }
 
 type FirstSetup = { common: string; step: SetupStep; suggestions: string[] }
@@ -1821,7 +1972,7 @@ function guideNeedsSync(repo: Repo): boolean {
   if (step && (guideTool !== repo.common || guideMovedHere(repo))) return true
   if (step === 'streams' && streamsAfterMoveOrInit() && streamsPrompted !== repo.common) return true
   const waits = foldWaits(logEvents)
-  if ([...waits.values()].some(one => one.asked.auto === 'setup' && !one.closed && !one.answered && one.asked.id !== ask?.id)) return true
+  if ([...waits.values()].some(one => one.asked.auto === 'setup' && !one.closed && !one.answered && (one.asked.id !== ask?.id || one.asked.by.session !== session))) return true
   if (!ask) return false
   const previous = waits.get(ask.id)
   return !previous || previous.answered !== undefined || previous.closed !== undefined
@@ -1830,6 +1981,13 @@ function guideNeedsSync(repo: Repo): boolean {
 // Serialize presses, explicit chat answers and Crew edits on the same settings log.
 function syncGuide($: EngineInterface, repo: Repo, input?: Record<string, unknown>): Promise<string | undefined> {
   const next = setupWriting.then(() => advanceGuide($, repo, input))
+  setupWriting = next.catch(() => undefined)
+  return next
+}
+
+/** T557: ends the guide as its Skip answer does; what was already chosen stays. */
+function skipGuide($: EngineInterface, common: string): Promise<boolean> {
+  const next = setupWriting.then(() => writeSetup($, common, { guide: guidedWords.guide.options[1] }, undefined, true))
   setupWriting = next.catch(() => undefined)
   return next
 }
@@ -1867,14 +2025,21 @@ async function advanceGuide($: EngineInterface, repo: Repo, input?: Record<strin
     if (!await writeSetup($, repo.common, { moved: true }, undefined, true)) return ticketSaid.notWritten
   }
   let reply: string | undefined
+  if (input?.guide === guidedWords.guide.options[1] && currentGuideStep()) {
+    if (!await writeSetup($, repo.common, { guide: input.guide }, undefined, true)) return ticketSaid.notWritten
+    reply = guidedWords.stopped
+    input = undefined
+  }
   for (;;) {
     if (!await stillHere($, repo)) return
+    // T557: another chat can take an unanswered guide while this one works on it.
+    if (setupOwner?.session !== session) return reply
     const settings = setup ?? {}
     const step = currentGuideStep()
     const ask = guidedAsk(step)
-    // A Crew edit or a Git initialization can retire the displayed question.
+    // A Crew edit or a Git initialization can retire the displayed question. One the guide's former chat asked is asked again here.
     for (const [id, wait] of waits) {
-      if (id === ask?.id || wait.asked.auto !== 'setup' || wait.answered || wait.closed) continue
+      if (id === ask?.id && wait.asked.by.session === by.session || wait.asked.auto !== 'setup' || wait.answered || wait.closed) continue
       await writeCloses($, [{ kind: 'closed', id, version: waitVersion(wait.asked), at: now, by, reason: noDrift.superseded }], now, repo)
       waits.delete(id)
     }
@@ -1908,7 +2073,7 @@ async function advanceGuide($: EngineInterface, repo: Repo, input?: Record<strin
       await storeAsk($, { ...event, auto: 'setup' }, repo)
       return guidePrompt(step, settings)
     }
-    if (wait.asked.auto !== 'setup' || !wait.answered || wait.asked.by.session !== by.session) return guidePrompt(step, settings)
+    if (wait.asked.auto !== 'setup' || !wait.answered) return guidePrompt(step, settings)
     const answer = guidedChoice(ask.step, wait.answered.choice, settings, repo.cwd)
     if (!answer) return reply
     if (answer.role) {
@@ -1935,6 +2100,8 @@ export async function firstSetup($: EngineInterface): Promise<FirstSetup | undef
   const dir = await beatFolder($, repo)
   if (!dir || storeCommon !== repo.common) return
   if (!setupOwner && (!setupRun.settings || setupRun.next === 'approvals')) await ensureSetupOwner($, repo.common, dir)
+  // The switch can be unread at a chat's start, or newer than the last poll.
+  if (isGuideLeft() && !await readSwitch($, repo)) await takeGuide($, repo)
   if (setupOwner?.guided) {
     if (guideNeedsSync(repo)) await syncGuide($, repo)
     return
@@ -2018,6 +2185,7 @@ async function writeSetup($: EngineInterface, common: string | undefined, input:
  */
 export async function beat($: EngineInterface): Promise<void> {
   beats += 1
+  await noteFolder($)
   await checkStore($)
   await quietly(async () => {
     setHeartbeatSession(await $.session.id())
@@ -2034,6 +2202,7 @@ export async function beat($: EngineInterface): Promise<void> {
 /** Pane reads validate the cwd before presenting a cached snapshot after a move. */
 export async function yardForPane($: EngineInterface): Promise<Yard | undefined> {
   if (partyOn()) return liveYard()
+  await noteFolder($)
   const cwd = await chatFolder($)
   if (cwd === undefined) return
   if (!identitySession) await refresh($, true, true)
@@ -2129,11 +2298,12 @@ async function byThis($: EngineInterface, repo = repoOfHeld()): Promise<By | und
   if (cwd === undefined) return
   const self = storeCommon === repo?.common ? held?.yard?.actors.find(actor => actor.kind === 'this-chat') : undefined
   const name = nameOfThisChat(id)
-  return { session: id, ...(name === undefined ? {} : { name }), cwd: cwd.replace(/\\/g, '/'), ...(self?.branch === undefined ? {} : { branch: self.branch }) }
+  const at = repo?.helper ?? { cwd, branch: self?.branch }
+  return { session: id, ...(name === undefined ? {} : { name }), cwd: at.cwd.replace(/\\/g, '/'), ...(at.branch === undefined ? {} : { branch: at.branch }) }
 }
 
 /** User actions can retry after reload while the background poll is still backed off. */
-async function ensureIdentity($: EngineInterface): Promise<boolean> {
+export async function ensureIdentity($: EngineInterface): Promise<boolean> {
   if (session !== undefined) return true
   const current = identitySession
   if (current === undefined) return false
@@ -2167,7 +2337,7 @@ async function ensureIdentity($: EngineInterface): Promise<boolean> {
 /** The ask tool: files a decision in this session's log and answers what the model reads. */
 export async function fileAsk($: EngineInterface, input: unknown): Promise<string> {
   try {
-    const repo = await repoAtFolder($, await $.session.cwd() ?? '')
+    const repo = isHelpers(input) ? await repoOfHelper($) : await repoAtFolder($, await $.session.cwd() ?? '')
     if (repo === undefined) return firstStartToolReply($, toolSaid.notFiledLog)
     if (!await ensureIdentity($)) return toolSaid.notFiledLog
     const now = await $.clock.now()
@@ -2252,7 +2422,7 @@ async function writeCloses($: EngineInterface, close: readonly DecisionEvent[], 
   return true
 }
 
-type PersonWaits = { notes?: string[] }
+type PersonWaits = { notes?: string[]; isUnread?: true }
 let readingPersonWaits: Promise<unknown> = Promise.resolve()
 let typedCaughtUp = false
 let typedScanInFlight = false
@@ -2289,7 +2459,12 @@ async function catchUpTyped($: EngineInterface, repo: Repo, now: number): Promis
 }
 
 export async function personWaits($: EngineInterface): Promise<PersonWaits> {
-  const repo = await currentRepo($)
+  const repo = await briefly($, () => currentRepo($))
+  if (repo === 'unread') {
+    // Nothing is marked as told, so the next message carries the notes. The poll closes the start cards this one supersedes.
+    typedCaughtUp = false
+    return { isUnread: true }
+  }
   if (repo === undefined) return {}
   const step = readingPersonWaits.then(() => consumePersonWaits($, repo))
   readingPersonWaits = step.catch(() => undefined)
@@ -2319,7 +2494,7 @@ export async function closeAsk($: EngineInterface, input: unknown): Promise<stri
     const requestedId = typeof raw.id === 'string' ? raw.id.trim() : ''
     const reason = (typeof raw.reason === 'string' ? raw.reason.trim().slice(0, 120) : '') || 'closed'
     if (requestedId === '') return toolSaid.closeNeedsId
-    const repo = await currentRepo($)
+    const repo = isHelpers(input) ? await repoOfHelper($, true) : await currentRepo($, true)
     if (repo === undefined) return toolSaid.notClosedLog
     if (!await ensureIdentity($)) return toolSaid.notClosedLog
     await readLog($, repo)
@@ -2338,13 +2513,17 @@ export async function closeAsk($: EngineInterface, input: unknown): Promise<stri
     }
     if (asked === undefined) return toolSaid.closeUnknown(requestedId)
     const { id } = asked
+    // T557: closing the guide's open question is the way out of the guide. Skip is saved first, or the guide would ask again.
+    const wait = waits.get(id)
+    const endsGuide = asked.auto === 'setup' && !wait?.answered && !wait?.closed
+    if (endsGuide && !await skipGuide($, repo.common)) return toolSaid.notClosedLog
     const now = await $.clock.now()
     const closedBy = await byThis($, repo)
     if (closedBy === undefined || !await appendLog($, [{ kind: 'closed', id, at: now, by: closedBy, version: asked.version, reason }], now, repo)) return toolSaid.notClosedLog
     if (asked.auto !== 'permission') await noteLog($, [askEntry({ kind: 'closed', reason }, id, asked.title, now, whoOf(closedBy), asked.ticket, asked.version)], repo)
     compose(now)
     await show($, now, true)
-    return toolSaid.closed(id, reason)
+    return endsGuide ? `${toolSaid.closed(id, reason)} ${guidedWords.stopped}` : toolSaid.closed(id, reason)
   } catch {
     return toolSaid.notClosed
   }
@@ -2434,10 +2613,12 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
     const ticket = held?.yard?.tickets?.list.find(one => one.id === decision?.ticket)
     const root = held?.yard?.roster?.orchestrator ?? held?.yard?.tickets?.orchestrator
     if (production && root === undefined) return { isRecorded: false, isDelivered: false, why: noDrift.noLiveOrchestrator }
-    const to = production || decision?.source === 'git' ? root?.session ?? by.session : decision?.session
     const step = currentGuideStep()
     const ask = decision?.setup ? guidedAsk(step) : undefined
     const guide = ask?.id === id
+    // T557: the guide starts, or is skipped, in the chat where the person pressed it.
+    const isElsewhere = guide && isGuideElsewhere()
+    const to = production || decision?.source === 'git' ? root?.session ?? by.session : isElsewhere ? by.session : decision?.session
     if (decision?.setup && !guide) return { isRecorded: false, isDelivered: false, why: noDrift.changed }
     const receipt = decision === undefined ? '' : pressMessage(decision, choice, ticket === undefined ? undefined : ticketAnswerText(ticket, decision, choice, answerIs(choice)))
     const settings = setup ?? {}
@@ -2459,12 +2640,16 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
         ...(fact.pausedStage === undefined ? {} : { pausedStage: fact.pausedStage }),
       }
     }
-    if (!await appendLog($, plan.events, now, repo)) return { isRecorded: false, isDelivered: false, why: await stillHere($, repo) ? noDrift.notRecorded : noDrift.wrongRepo }
+    const isStart = isElsewhere && choice === guidedWords.guide.options[0]
+    const isSaved = isStart ? await startGuideHere($, repo, id, version, plan.events, now) : await appendLog($, plan.events, now, repo)
+    if (isSaved === undefined) return { isRecorded: false, isDelivered: false, why: noDrift.changed }
+    if (!isSaved) return { isRecorded: false, isDelivered: false, why: await stillHere($, repo) ? noDrift.notRecorded : noDrift.wrongRepo }
     const closed = plan.events.some(one => one.kind === 'closed')
     const logs = [askEntry({ kind: 'answered', choice }, id, decision.title, now, whoOf(by), decision.ticket, version)]
     if (closed) logs.push(askEntry({ kind: 'closed', reason: choice }, id, decision.title, now, whoOf(by), decision.ticket, version))
     await noteLog($, logs, repo)
     if (guide && setupOwner?.session === session) await syncGuide($, repo)
+    else if (isElsewhere) await skipGuide($, repo.common)
     compose(now)
     await show($, now, true)
     if (plan.press.message === undefined) return { isRecorded: true, isDelivered: false, said: noDrift.recorded(choice) }
@@ -2481,7 +2666,7 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
       }
     } else if (destination === by.session) void deliverAnswers($, repo)
     return { isRecorded: true, isDelivered: false, said: noDrift.queued(choice), queued: plan.press,
-      to: production || decision.source === 'git' ? root?.name : decision.askedByName }
+      to: production || decision.source === 'git' ? root?.name : isElsewhere ? by.name : decision.askedByName }
   } catch {
     return { isRecorded: false, isDelivered: false, why: noDrift.notRecorded }
   }
@@ -2508,13 +2693,20 @@ async function deliverAnswers($: EngineInterface, repo: Repo): Promise<void> {
     const folds = foldWaits(logEvents)
     const needsGit = waitingDeliveries(logEvents, by.session, undefined, at).some(press => deliveryNeedsGit(folds.get(press.id)!.asked))
     const gitRead = !needsGit || await settlesWithin(refresh($), thresholds.refreshStuckMs, (ms, run) => $.clock.after(ms, run))
-    if (!await stillHere($, repo) || (needsGit && (!gitRead || held?.gitProblem !== undefined))) return
+    if (!await stillHere($, repo)) return
+    // T554: only the answers that need git wait for it.
+    const gitWaits = needsGit && (!gitRead || held?.gitProblem !== undefined)
+    const isReady = (id: string) => {
+      const ask = folds.get(id)?.asked
+      return !gitWaits || (ask !== undefined && !deliveryNeedsGit(ask))
+    }
     compose(at)
     const current = held?.yard?.decisions
     if (current === undefined) return
-    await writeCloses($, retireGoneDeliveries(logEvents, by, at, current), at, repo)
-    await writeCloses($, closeConflictingProduction(logEvents, by, at, current), at, repo)
+    await writeCloses($, retireGoneDeliveries(logEvents, by, at, current).filter(one => isReady(one.id)), at, repo)
+    if (!gitWaits) await writeCloses($, closeConflictingProduction(logEvents, by, at, current), at, repo)
     for (const press of waitingDeliveries(logEvents, by.session, current, at)) {
+      if (!isReady(press.id)) continue
       const ask = folds.get(press.id)?.asked
       const now = Math.max(await $.clock.now(), press.at)
       const claim = { id: press.id, version: press.version, by, at: now, pressAt: press.at, pressSession: press.session, ...(ask?.ticket === undefined ? {} : { ticket: ask.ticket }) }
@@ -2800,9 +2992,10 @@ function registerTicketTool($: EngineInterface): Promise<void> {
 export async function ticketCall($: EngineInterface, input: unknown): Promise<string> {
   try {
     const action = ticketToolAction(input)
-    const folder = await currentRepo($, true)
+    const folder = isHelpers(input) ? await repoOfHelper($, true) : await currentRepo($, true)
     const fields = (input ?? {}) as Record<string, unknown>
     const hasAnswer = fields.name !== undefined || fields.project !== undefined || fields.lanes !== undefined || fields.release !== undefined
+      || fields.guide === guidedWords.guide.options[1]
     if (folder && setupOwner?.guided && setupOwner.session === session) {
       await setupWriting
       const step = currentGuideStep()
@@ -2821,7 +3014,7 @@ export async function ticketCall($: EngineInterface, input: unknown): Promise<st
         }
       }
     }
-    if (action === 'orchestrate' && hasAnswer) return ticketSaid.notWritten
+    if (action === 'orchestrate' && hasAnswer) return fields.guide === undefined ? ticketSaid.notWritten : guidedWords.notOpen
     const allowFolder = setupOwner?.guided && !!held?.cwd && setup?.git === guidedWords.git.options[1] && action === 'add'
     const repo = held?.read.ok || allowFolder ? folder : undefined
     if (repo === undefined) return firstStartToolReply($, ticketSaid.off)
@@ -2907,6 +3100,22 @@ async function composeTicketGit($: EngineInterface, now: number): Promise<void> 
   compose(now)
 }
 
+/** Merges this chat wrote down, so two chats that disagree never answer each other for ever. */
+const landingsNoted = new Set<string>()
+
+/** Keeps the newest tip of each linked branch in the ticket log, so a deleted branch can still be told from an unmerged one. */
+async function noteTips($: EngineInterface, read: GitRead, landed: ReadonlyMap<string, string>, repo: Repo, now: number): Promise<void> {
+  const by = ticketsOn ? await byThis($, repo) : undefined
+  if (by === undefined) return
+  const lacking = () => tipEvents(ticketEvents, read, landed, whoOf(by), now).filter(one => !landingsNoted.has(`${one.sha}:${one.into}`))
+  if (lacking().length === 0) return
+  // Another chat may have written the line since the last store poll.
+  await readTicketLog($, repo)
+  const lines = lacking()
+  if (lines.length === 0 || !await stillHere($, repo) || !await appendTicketLog($, lines, repo)) return
+  for (const one of lines) if (one.into !== undefined) landingsNoted.add(`${one.sha}:${one.into}`)
+}
+
 /** Resolve a snapshot's Git evidence before any of it is published to the board. */
 async function readTicketGit($: EngineInterface, cwd: string, cache: Cache, read: GitRead, now: number,
   events: readonly TicketEvent[], decisionEvents: readonly DecisionEvent[], previous?: TicketGit): Promise<TicketGit> {
@@ -2917,15 +3126,24 @@ async function readTicketGit($: EngineInterface, cwd: string, cache: Cache, read
   // Linked tips may predate the walk. Ask Git about those tips directly,
   // including open branches and parked tickets from before pauses saved a stage.
   const branch = branchFacts(read)
-  const links = new Map(events.flatMap(one => one.kind === 'linked' ? [[one.id, one] as const] : []))
+  const links = linkFacts(events)
   const { list } = ticketsOf({ now, isOn: true, events, decisionEvents, decisions: [], work: [], branch })
+  const landedAt = landingsOf({ events, landed: cache.landed, ticketHistory })
+  // A branch deleted right after a squash merge was never read as merged: its last tip is judged here.
+  const unproven = list.flatMap(({ id, state }) => {
+    const link = state === 'open' ? links.get(id) : undefined
+    if (link === undefined) return []
+    const last = branch(link.branch, link.sha, link.wasAhead, link.start).state === 'gone' ? link.tip : link.done.at(-1)
+    return last === undefined || landedAt(last.sha) !== undefined ? [] : [last]
+  })
+  await landedTips(gitIo($), cwd, cache, read, [...new Set(unproven.sort((a, b) => b.at - a.at).map(tip => tip.sha))])
   const hasPrefixes = read.specs.some(spec => spec.tagPrefix !== undefined)
   for (const ticket of list) {
     const link = links.get(ticket.id)
     if (link === undefined || ticket.state === 'dropped') continue
-    const git = branch(link.branch, link.sha, link.wasAhead)
-    const tip = git.sha
-    if (tip === undefined || git.state === 'fresh' || (git.state === 'gone' && link.wasAhead === false) ||
+    const git = workFact(link, branch, landedAt, ticketHistory)
+    const tip = git?.sha
+    if (git === undefined || tip === undefined || git.state === 'fresh' || (git.state === 'gone' && link.wasAhead === false) ||
       ticketHistory?.covered.has(tip) || ticketHistory?.reverted?.has(tip)) continue
     for (const { id, tagPrefix } of read.specs) {
       if ((ticket.lane !== undefined && ticket.lane !== id) || (hasPrefixes && tagPrefix === undefined)) continue
@@ -2950,7 +3168,7 @@ async function readTicketGit($: EngineInterface, cwd: string, cache: Cache, read
       tagged.set(tip, lanes)
     }
   }
-  return { ticketHistory, tagged }
+  return { ticketHistory, tagged, landed: cache.landed }
 }
 
 // ---- The held press (D3) ---------------------------------------------------------
@@ -3039,7 +3257,8 @@ export function holdPress($: EngineInterface, id: string, choice: string, to: st
 }
 
 function showHold($: EngineInterface, id: string, choice: string, to: string, yard: Yard | undefined, card: Yard['decisions'][number] | undefined): Pending {
-  const recipient = card?.isProduction || card?.source === 'git' ? yard?.roster?.orchestrator ?? yard?.tickets?.orchestrator : undefined
+  const recipient = card?.isProduction || card?.source === 'git' ? yard?.roster?.orchestrator ?? yard?.tickets?.orchestrator
+    : card?.setup && isGuideElsewhere() ? { session, name: nameOfThisChat(session) ?? bandCard.recipient } : undefined
   // The pane's id already includes the wait's version and revision when needed.
   const press = { id, choice, to: recipient?.session ?? card?.session, toName: recipient?.name ?? to, at: Date.now(), isProduction: card?.isProduction === true }
   pending.set(id, press)
@@ -3337,26 +3556,67 @@ export async function ticketBriefingNote($: EngineInterface): Promise<string | u
   }
 }
 
-/** Session instructions for tickets, the current guided step or the guided chat's saved release command. */
-export async function ticketPromptNote($: EngineInterface): Promise<string | undefined> {
+type PromptNote = { text: string; approvals?: GuideSettings['approvals'] }
+
+/** Session instructions for tickets, the current guided step or the guided chat's saved release command, and the approvals its rules follow. */
+export async function ticketPromptNote($: EngineInterface): Promise<PromptNote | undefined> {
   try {
     const step = setupOwner?.guided && setupOwner.session === session ? currentGuideStep() : undefined
     if (step && step !== 'guide') {
-      return [guidedWords.rule, guidePrompt(step, setup ?? {})].filter(Boolean).join('\n')
+      return { text: [guidedWords.rule, guidePrompt(step, setup ?? {})].filter(Boolean).join('\n'), approvals: liveYard()?.setup?.approvals }
+    }
+    await noteFolder($, 'prompt') // The event does not say whether the prompt is a helper's.
+    const cwd = await chatFolder($)
+    if (cwd && !isReadAt(cwd)) {
+      const read = running ?? refreshGit($, true)
+      const early = await Promise.race([promptFromStore($, cwd).catch(() => 'unread' as const), read.then(() => 'unread' as const)])
+      if (early !== 'unread') return early
     }
     if (!(await ticketsSwitched($))) {
       const repo = await currentRepo($, true)
-      if (repo?.common === storeCommon && setupOwner?.guided && setupOwner.session === session && setup?.release) return setupWords.releasePrompt(setup.release)
+      if (repo?.common === storeCommon && setupOwner?.guided && setupOwner.session === session && setup?.release) return { text: setupWords.releasePrompt(setup.release), approvals: liveYard()?.setup?.approvals }
       return undefined
     }
     await readTicketLog($)
-    const who = held?.yard?.roster?.orchestrator ?? held?.yard?.tickets?.orchestrator
-    const prompt = ticketPromptV2(who?.name === undefined ? undefined : shortName(who.name), liveYard()?.setup?.approvals)
-    const release = held?.yard?.setup?.release
-    return who?.session === session && release ? `${prompt}\n${setupWords.releasePrompt(release)}` : prompt
+    return promptNoteOf(held?.yard?.roster?.orchestrator ?? held?.yard?.tickets?.orchestrator, liveYard()?.setup?.approvals, held?.yard?.setup?.release)
   } catch {
     return undefined
   }
+}
+
+function promptNoteOf(who: Tickets['orchestrator'], approvals: GuideSettings['approvals'], release: string | null | undefined): PromptNote {
+  const prompt = ticketPromptV2(who?.name === undefined ? undefined : shortName(who.name), approvals)
+  return { text: who?.session === session && release ? `${prompt}\n${setupWords.releasePrompt(release)}` : prompt, approvals }
+}
+
+/**
+ * T560: the request cannot leave before its system prompt is made, and a chat keeps its first one. So before a folder's first
+ * whole git read the note comes from the store alone. 'unread': only the read can tell (no repository, no branch, a guide still going on).
+ */
+async function promptFromStore($: EngineInterface, cwd: string): Promise<PromptNote | undefined | 'unread'> {
+  const ran = await runGit($, ['rev-parse', '--show-toplevel', '--path-format=absolute', '--git-common-dir', '--branches'], cwd)
+  const [root, common, branch] = linesOf(ran.stdout).map(slash)
+  const home = await claudeDir($)
+  if (ran.exitCode !== 0 || !root || !common || !branch || !/^(?:[a-z]:)?\//i.test(common) || home === undefined || isInsideAny(home, [root, common])) return 'unread'
+  const repo = { cwd, common }
+  const dir = await beatFolder($, repo)
+  if (dir === undefined) return 'unread'
+  const [on, files, ownerText] = await Promise.all([loadSwitch($, repo), storedFiles($, `${dir}/setup`, '.jsonl'), storedText($, setupOwnerPath(dir))])
+  const saved = setupOwnerOf(ownerText)
+  const { settings, next } = setupOf(files, saved?.carried)
+  // The guided chat and the lead get more than the tickets' lines, and a guide can have moved here: those need this chat's own id.
+  if ((!saved || saved.guided || on && settings?.release) && !await ensureIdentity($)) return 'unread'
+  const pointer = saved || session === undefined ? undefined : await guidePointer($, session)
+  if (pointer !== undefined && await optionalText($, pointer) !== undefined) return 'unread'
+  const first = saved && resolveStoredSessions(saved, desktopAliases)
+  const isGuided = !!first?.guided && first.session === session
+  if (isGuided && next && settings && settings.guide !== 'Skip') return 'unread'
+  if (on) await registerTicketTool($)
+  const events = on ? await loadTickets($, repo) : []
+  if (await chatFolder($) !== cwd) return 'unread'
+  if (!on) return isGuided && settings?.release ? { text: setupWords.releasePrompt(settings.release), approvals: settings.approvals } : undefined
+  const who = steererOf(orchestratorOf(events, []), first?.session ? { session: first.session, name: first.name, since: first.at } : undefined, settings?.steer)
+  return promptNoteOf(who, settings?.approvals, settings?.release)
 }
 
 /** Branches this chat was already reminded of, and the reminders not yet handed over (one line each). */
@@ -3369,10 +3629,10 @@ export function gitWriteStarted(): void {
   gitWriting++
 }
 
-export async function gitWriteEnded($: EngineInterface): Promise<void> {
+export async function gitWriteEnded($: EngineInterface, helper?: string): Promise<void> {
   try {
     if (held === undefined) return
-    const run = await runGit($, ['rev-parse', 'HEAD'], held.cwd)
+    const run = await runGit($, ['rev-parse', 'HEAD'], helper === undefined ? held.cwd : await $.session.cwd())
     if (run.exitCode === 0) {
       const sha = run.stdout.split('\n', 1)[0]?.trim()
       if (sha !== undefined && /^[0-9a-f]{40}$/.test(sha)) gitWrote = sha
@@ -3383,10 +3643,12 @@ export async function gitWriteEnded($: EngineInterface): Promise<void> {
 }
 
 /** After a git commit, merge or push that succeeded: queues one reminder if the branch checked out is linked to no ticket. Reads only; never throws. */
-export async function noteGitWrite($: EngineInterface): Promise<void> {
+export async function noteGitWrite($: EngineInterface, helper?: string): Promise<void> {
   try {
     if (!(await ticketsSwitched($)) || held === undefined || !held.read.ok) return
-    const run = await runGit($, ['symbolic-ref', '-q', '--short', 'HEAD'], held.cwd)
+    const at = helper === undefined ? held.cwd : (await helperPlace($, await $.session.cwd()))?.cwd
+    if (at === undefined) return
+    const run = await runGit($, ['symbolic-ref', '-q', '--short', 'HEAD'], at)
     const branch = run.exitCode === 0 ? run.stdout.trim() : undefined
     if (branch === undefined) return
     await readTicketLog($)
@@ -3492,14 +3754,15 @@ async function noteLog($: EngineInterface, logged: readonly LogEntry[], repo = r
 }
 
 function gitTips(read: GitRead): GitTips {
-  return { trunk: read.trunk, trunkSha: read.trunkSha, specs:read.specs, branches: new Map(read.branches.map(one => [one.name, one])), refs: new Map(read.refs.map(one => [one.ref, one.sha])) }
+  return { trunk: read.trunk, trunkSha: read.localTrunkSha ?? read.trunkSha, specs:read.specs, branches: new Map(read.branches.map(one => [one.name, one])), refs: new Map(read.refs.map(one => [one.ref, one.sha])) }
 }
 
 /** Runs with the serialized git refresh so every comparison uses one pair of reads. */
 async function gitLogEntries(io: Io, cache: Cache, before: GitRead, read: GitRead, now: number): Promise<LogEntry[]> {
   const previous = gitTips(before), tips = gitTips(read)
   const gone = goneBranches(previous, tips)
-  const reachable = await ancestorsOf(io, read.root, cache, gone.map(one => one.sha), read.trunkSha)
+  const reachable = new Map(await ancestorsOf(io, read.root, cache, gone.map(one => one.sha), tips.trunkSha))
+  for (const { sha } of gone) if (read.landed?.has(sha)) reachable.set(sha, true)
   const name = nameOfThisChat(session)
   const self = session === undefined ? undefined : {
     who: { session, ...(name === undefined ? {} : { name }) },
@@ -3525,7 +3788,7 @@ async function watchWorld($: EngineInterface, now: number, gitEvents: readonly L
     out.push(...worldEntries(held.yard?.events ?? [], seen), ...branchLog)
     branchLog = []
     chatsBefore = seen
-    if (!hasStarted) {
+    if (!hasStarted && identitySession !== undefined) {
       hasStarted = true
       out.push(chatEntry('started', self, now))
     }
@@ -3551,6 +3814,7 @@ export async function noteEnded($: EngineInterface): Promise<void> {
     const now = await $.clock.now()
     const by = await byThis($)
     if (by !== undefined) await noteLog($, [chatEntry('ended', whoOf(by), now)])
+    hasStarted = false // T560: a chat that goes on after a /clear says it started again.
     // #29: the heartbeat says so too, so other chats stop showing this one at work.
     await publish($, false, true, generation)
   } catch {}
@@ -3595,10 +3859,14 @@ export function turnWatchStart(): void {
   turnFiled.clear()
 }
 
+/** Whether the call is itself a question, a start card or a helper's launch: its record is written before the call goes on, however long the read takes. */
+export const keepsRecord = (tool: string, input: Record<string, unknown>): boolean =>
+  tool === 'AskUserQuestion' || tool === 'Agent' || tool === 'Task' || tool === 'mcp__ccd_session__start_session' || toolLeavesWait(tool, input)
+
 /** File the call's wait at the source: only a call that is itself a question or a card (a real ask), never a guess. */
 export async function watchCall($: EngineInterface, tool: string, input: Record<string, unknown>, id: string, loop: string | undefined): Promise<void> {
-  const repo = await currentRepo($)
-  if (repo === undefined) return
+  const repo = keepsRecord(tool, input) ? await currentRepo($) : await briefly($, () => currentRepo($))
+  if (repo === undefined || repo === 'unread') return
   const by = await byThis($, repo)
   if (by === undefined) return
   const at = await $.clock.now()
@@ -3641,6 +3909,7 @@ export async function helperLaunchReceipt($: EngineInterface, id: string, helper
 export async function finishCall($: EngineInterface, tool: string, input: Record<string, unknown>, id: string, loop: string | undefined, failed: boolean, denied: boolean, result: unknown): Promise<void> {
   const active = watchingCalls.get(id)
   watchingCalls.delete(id)
+  const label = crew.did ?? tool // Read now: this may finish behind, after the chat's next call.
   const repo = await currentRepo($)
   if (repo === undefined || (active !== undefined && active.common !== repo.common)) return
   if (active?.helper !== undefined && !failed && !denied) {
@@ -3678,7 +3947,6 @@ export async function finishCall($: EngineInterface, tool: string, input: Record
     if (by === undefined) return
     const now = await $.clock.now()
     const ticket = held?.yard?.actors[0]?.ticket
-    const label = crew.did ?? tool
     await noteLog($, [routineEntry('test-run', `test-run:${by.session}:${id}`, now, noDrift.ranTest(label), by, ticket), ...(failed ? [routineEntry('test-failed', `test-failed:${by.session}:${id}`, now, noDrift.failedTest(label), by, ticket)] : [])], repo)
   }
   if (loop === undefined && !failed && !denied && toolLeavesWait(tool, input)) watch.toolWait = true
@@ -3736,6 +4004,7 @@ export function nudgeNotes(): string[] {
 /** Once a minute, so ages stay true (DESIGN §6 rule 6): the Yard is built again at the new time and the pane redrawn. */
 export async function minute($: EngineInterface): Promise<void> {
   await quietly(async () => {
+    await noteFolder($)
     const repo = await currentRepo($)
     if (repo === undefined) return
     const now = await $.clock.now()

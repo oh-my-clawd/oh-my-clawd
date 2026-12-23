@@ -9,7 +9,7 @@ import { isInsideAny, treeContaining, type GitRead } from './git/read.ts'
 import { codexPath, codexPoseOf, codexTicket, codexTree, type CodexRun } from './codex-runs.ts'
 import { heartbeatActorId, LAST_SEEN_MS, roleNameOf, samePath, type Heartbeat } from './heartbeat.ts'
 import { isDesktopId } from './session-ids.ts'
-import { noDrift, ROLE_LOOPS, ROLES, RULES_VERSION, thresholds } from './words.ts'
+import { noDrift, ROLE_LOOPS, ROLES, RULES_VERSION, thresholds, words } from './words.ts'
 
 export type AppSession = { session: string; name: string; cwd: string; parentSession?: string; isRunning?: boolean; isArchived?: boolean; lastActivityAt?: number }
 type StrayReason = keyof typeof noDrift.stray
@@ -84,6 +84,10 @@ export function orchestratorOf(events: readonly TicketEvent[], beats: readonly H
   const claimants = new Set([...claims.map(one => (one.target ?? one.by).session), ...sameRole.map(beat => beat.session)].filter(session => session !== root.session && live.has(session)))
   return { root, claimants: [...claimants] }
 }
+
+/** Who steers: the appointed chat, else the first chat (the set-up's owner) unless the person turned that off. */
+export const steererOf = (appointment: ReturnType<typeof orchestratorOf>, first: Tickets['orchestrator'], steer?: boolean): Tickets['orchestrator'] =>
+  appointment.root ?? (appointment.unresolved || steer === false ? undefined : first)
 
 /** Unwrap the app's MCP response, or the decoded list it contains. */
 export function sessionRows(value: unknown): Record<string, unknown>[] | undefined {
@@ -163,7 +167,31 @@ export function currentBeats(heartbeats: readonly Heartbeat[], sessions: readonl
   return beats
 }
 
-export function rosterOf(heartbeats: readonly Heartbeat[], sessions: readonly AppSession[], tickets: Tickets, git: Pick<GitRead, 'root' | 'worktrees' | 'trunk'> & Partial<Pick<GitRead, 'branches'>>, claimants: readonly string[] = [], now?: number, transcriptTitles?: ReadonlyMap<string, string>, codex: readonly CodexRun[] = [], previousCodex?: ReadonlyMap<string, Actor>): Roster {
+/** T556: the app's rows of chats whose mod does not know its desktop id yet, by the actor id of their heartbeat: one row and one
+ * heartbeat with the same folder and title. `self` is this chat's own observer while it has no id: a row that can be its own is never another chat. */
+function unresolvedRows(rows: readonly AppSession[], beats: readonly Heartbeat[], self: string | undefined, now = 0): Map<string, AppSession> {
+  const found = new Map<string, AppSession>()
+  const waiting = beats.filter(beat => beat.session === undefined && !beat.ended && now - beat.at <= LAST_SEEN_MS)
+  const titleOf = (name: string) => readableChatName(name)?.slice(0, 60)
+  const isTitled = (row: AppSession, beat: Heartbeat) => samePath(row.cwd, beat.cwd) && titleOf(row.name) !== undefined && titleOf(row.name) === titleOf(beat.name)
+  for (const beat of waiting) {
+    if (beat.observer === self) continue
+    const [row, ...more] = rows.filter(row => isTitled(row, beat))
+    if (row !== undefined && more.length === 0 && !waiting.some(one => one !== beat && isTitled(row, one))) found.set(heartbeatActorId(beat), row)
+  }
+  const own = waiting.find(beat => beat.observer === self)
+  if (own === undefined) return found
+  const taken = new Set(found.values())
+  // Its title can still be missing on either side. Of several rows the title counts first, then a turn that runs, then the latest use.
+  const rank = (row: AppSession) => [Number(isTitled(row, own)), Number(row.isRunning === true), row.lastActivityAt ?? 0] as const
+  const [row] = rows.filter(row => !taken.has(row) && samePath(row.cwd, own.cwd) &&
+    (isTitled(row, own) || own.name === words.thisChat || titleOf(row.name) === undefined))
+    .sort((a, b) => rank(b).reduce((order, value, i) => order || value - rank(a)[i]!, 0))
+  if (row !== undefined) found.set(heartbeatActorId(own), row)
+  return found
+}
+
+export function rosterOf(heartbeats: readonly Heartbeat[], sessions: readonly AppSession[], tickets: Tickets, git: Pick<GitRead, 'root' | 'worktrees' | 'trunk'> & Partial<Pick<GitRead, 'branches'>>, claimants: readonly string[] = [], now?: number, transcriptTitles?: ReadonlyMap<string, string>, codex: readonly CodexRun[] = [], previousCodex?: ReadonlyMap<string, Actor>, observer?: string): Roster {
   const beats = currentBeats(heartbeats, sessions, git, now)
   const repoFolders = [git.root, ...git.worktrees.map(tree => tree.path)]
   const folders = [...repoFolders, ...[...beats.values()].map(one => one.cwd)]
@@ -190,6 +218,9 @@ export function rosterOf(heartbeats: readonly Heartbeat[], sessions: readonly Ap
   // T407 ruling A: a beat currentBeats rebuilt from desktop activity, or a no-mod row, carries no tool data.
   const fromMod = new Set(heartbeats)
   const noToolData = new Set<string>()
+  const withoutBeat = here.filter(row => !beats.has(heartbeatActorId(row)))
+  const unresolved = unresolvedRows(withoutBeat, [...beats.values()], observer, now)
+  const folded = new Set(unresolved.values())
   for (const one of beats.values()) {
     if (!fromMod.has(one)) noToolData.add(heartbeatActorId(one))
     const { session } = one
@@ -232,9 +263,9 @@ export function rosterOf(heartbeats: readonly Heartbeat[], sessions: readonly Ap
       agentType: type, activity: helper.activity ?? helper.doing?.activity,
     })
   }
-  for (const row of here) {
+  for (const row of withoutBeat) {
+    if (folded.has(row)) continue
     const { session, parentSession } = row
-    if (beats.has(heartbeatActorId(row))) continue
     if (parentSession !== undefined && known.has(parentSession)) parents.set(session, parentSession)
     const id = `chat:${session}`
     noToolData.add(id)
@@ -248,6 +279,8 @@ export function rosterOf(heartbeats: readonly Heartbeat[], sessions: readonly Ap
     stray(id, 'no-mod')
   }
   for (const actor of actors) {
+    const parentSession = unresolved.get(actor.id)?.parentSession
+    if (parentSession !== undefined && known.has(parentSession)) actor.parent = `chat:${parentSession}`
     if (actor.session === undefined) continue
     const parent = parents.get(actor.session)
     if (parent !== undefined && parent !== actor.session) actor.parent = `chat:${parent}`

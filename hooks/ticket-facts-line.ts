@@ -4,8 +4,8 @@ export * from '../src/ticket-facts.ts'
 
 /** The same native text row goes on the board and at the top of the answer sheet. */
 export function ticketFactsLine(facts: TicketDetails, lane: number, layout: Pick<BoxProps, 'key'>,
-  Box: ElementConstructor<BoxProps>, Text: ElementConstructor<TextProps>, { columns, cell }: { columns: number; cell: number }) {
-  const runs = ticketFactsRuns(facts, lane, columns, cell)
+  Box: ElementConstructor<BoxProps>, Text: ElementConstructor<TextProps>, { columns, cell, isHeld }: { columns: number; cell: number; isHeld?: boolean }) {
+  const runs = ticketFactsRuns(facts, lane, columns, cell, false, isHeld)
   return Box({
     ...layout, flexDirection: 'row', flexShrink: 0, width: runs.width,
     children: runs.parts.map(({ key, color, bold, gap, width, text }) => Box({

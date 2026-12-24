@@ -24,8 +24,8 @@ import { assignHelperTickets, openHelperTickets, ticketWorkers, type HelperTicke
 import type { CodexRun } from './codex-runs.ts'
 
 /** T80: a linked branch with files being written but no commit yet is being built, not still an idea. */
-export function dirtyIsOpen(read: GitRead): BranchReader {
-  const fact = branchFacts(read)
+export function dirtyIsOpen(read: GitRead, unstarted?: ReadonlySet<string>): BranchReader {
+  const fact = branchFacts(read, unstarted)
   return (branch, ...link) => {
     const seen = fact(branch, ...link)
     const dirty = read.worktrees.some(tree => tree.branch === branch && (tree.files?.length ?? 0) > 0)
@@ -62,7 +62,7 @@ export type Options = {
   /** The Janitor's log as read (janitor-log.md), or undefined when there is none. */
   janitorLog?: string
   /** Tickets to Ride: switched on for this repository, the ticket log merged, and the commits a lane's tag contains. Absent: the Yard has no tickets part (demo fixtures). */
-  tickets?: { isOn: boolean; events: readonly TicketEvent[]; tagged?: TaggedTips; ticketHistory?: TicketHistory; landed?: ReadonlyMap<string, string> }
+  tickets?: { isOn: boolean; events: readonly TicketEvent[]; tagged?: TaggedTips; ticketHistory?: TicketHistory; landed?: ReadonlyMap<string, string>; unstarted?: ReadonlySet<string> }
   /** Build 4: this chat at work, and the other chats' heartbeats. */
   people?: {
     crew: Crew
@@ -80,6 +80,8 @@ export type Options = {
     /** Backlog 19: this chat's app id and its parent's, from the app's record, where read. */
     parentSession?: string
     sessions?: readonly AppSession[]
+    /** When the app was asked for `sessions`. */
+    listedAt?: number
     transcriptTitles?: ReadonlyMap<string, string>
     codex?: readonly CodexRun[]
     previousCodex?: ReadonlyMap<string, Actor>
@@ -309,7 +311,7 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
   const localTrunk = remoteTrunk === undefined ? undefined : read.refs.find(row => row.kind === 'head' && row.name === read.trunk)
   const trunkTree = read.worktrees.find(tree => tree.isTrunk)
   const current = options.people
-  const chatBeats = current?.sessions?.length ? [...currentBeats(current.beats, current.sessions, read, now).values()] : current?.beats ?? []
+  const chatBeats = current?.sessions?.length ? [...currentBeats(current.beats, current.sessions, read, now, current.listedAt).values()] : current?.beats ?? []
   const people = peopleOf(read, work, now, options, chatBeats)
   const selfBeat = current === undefined ? undefined : heartbeatOf(people, current.session, current.cwd, now, [], current.parentSession, undefined, current.observer)
   const otherBeats = current?.beats.filter(one => current.session === undefined || one.session !== current.session) ?? []
@@ -333,7 +335,7 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
   const actors = actorsWaiting(people, decisions).map((actor, i) => actor.status === people[i]?.status ? actor : { ...actor, activity: activityOf(undefined, { ...actor, now }) })
   const tickets = options.tickets === undefined
     ? undefined
-    : ticketsOf({ now, ...options.tickets, decisionEvents: current?.events, decisions, work, branch: dirtyIsOpen(read) })
+    : ticketsOf({ now, ...options.tickets, decisionEvents: current?.events, decisions, work, branch: dirtyIsOpen(read, options.tickets?.unstarted) })
   const beats = current === undefined ? [] : [
     ...(current.recordedBeats ?? current.beats).filter(one => current.session === undefined || one.session !== current.session),
     heartbeatOf(actors, current.session, current.cwd, now, [], current.parentSession, undefined, current.observer),
@@ -342,7 +344,7 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
   const roster = current === undefined ? undefined : rosterOf(beats, current.sessions ?? [], {
     isOn: tickets?.isOn ?? false, list: tickets?.list ?? [], withoutTicket: tickets?.withoutTicket ?? 0,
     orchestrator: root,
-  }, read, appointment.claimants, now, current.transcriptTitles, current.codex, current.previousCodex, current.session === undefined ? current.observer : undefined)
+  }, read, appointment.claimants, now, current.transcriptTitles, current.codex, current.previousCodex, current.session === undefined ? current.observer : undefined, current.listedAt)
   const byRosterId = new Map(roster?.actors.map(actor => [actor.id, actor]))
   const session = current?.session
   for (const actor of actors) {
@@ -390,7 +392,7 @@ export function buildYard(read: GitRead, now: number, options: Options = {}): Ya
   })
   const linked = linkFacts(options.tickets?.events ?? [])
   const ticketByBranch = new Map((tickets?.list ?? []).flatMap(t => t.branch && t.state === 'open' ? [[t.branch, t] as const] : []))
-  const fact = branchFacts(read)
+  const fact = branchFacts(read, options.tickets?.unstarted)
   const unreleased = (read.unreleased ?? []).flatMap(tip => {
     const ticket = ticketByBranch.get(tip.name), link = ticket && linked.get(ticket.id)
     const lane = ticket?.lane ?? (tip.lane === undefined ? undefined : read.specs[tip.lane]?.id)

@@ -18,7 +18,7 @@ import { questionText, type Crew } from './events.ts'
 import { heartbeatActorId, type HeartAsk, type Heartbeat } from './heartbeat.ts'
 import { isQuietPress } from './quiet.ts'
 import { readableChatName } from './names.ts'
-import { askNoLink, clip, crewWords, mergeTitle, noDrift, productionAnswer, thresholds, told, ticketApproval, ticketBand, ticketTold, toolSaid, waitRedAt } from './words.ts'
+import { askNoLink, clip, crewWords, mergeTitle, noDrift, productionAnswer, shortRow, thresholds, told, ticketApproval, ticketBand, ticketTold, toolSaid, waitRedAt } from './words.ts'
 
 /** Git can name an answer recipient who is not the asker. Other decisions
  * can identify the same chat by its local actor id or by its session. */
@@ -110,18 +110,21 @@ export type DecisionEvent =
       ticket?: string
     }
   | { kind: 'answered'; id: string; at: number; by: By; version?: number; choice: string; is: Answer['is']; ticket?: string; ticketFact?: { approves: boolean; preceding: number; pausedStage?: PausedStage; keepsState?: true }; note?: string; subject?: string; wasBlocking?: boolean }
-  | { kind: 'closed'; id: string; at: number; by: By; version?: number; reason: string; fromPress?: true }
+  | { kind: 'closed'; id: string; at: number; by: By; version?: number; reason: string; fromPress?: true; /** T566: the person cleared the question away. Not an answer: one written beside it stands instead. */ cleared?: true }
   | { kind: 'pressed'; id: string; at: number; by: 'person'; session: string; version: number; choice: string; to?: string; message?: string }
   | { kind: 'delivery-claimed'; id: string; at: number; by: By; version: number; pressAt: number; pressSession: string; ticket?: string }
-  | { kind: 'delivered'; id: string; at: number; by: By; version: number; pressAt?: number; pressSession?: string; ticket?: string }
+  /** `cleared`: the asking chat was told of the clear, not of an answer. */
+  | { kind: 'delivered'; id: string; at: number; by: By; version: number; pressAt?: number; pressSession?: string; ticket?: string; cleared?: true }
   /** The last try stayed unclear: the answer is left showing as not delivered, in every chat. */
   | { kind: 'delivery-failed'; id: string; at: number; by: By; version: number; pressAt: number; pressSession: string; ticket?: string }
   /** The claim ended without a receipt and the answer can be tried again. */
   | { kind: 'delivery-released'; id: string; at: number; by: By; version: number; pressAt: number; pressSession: string; ticket?: string }
+  /** T566: the person sent a message in the asking chat while this question was open. It closes nothing; an older mod skips the line. */
+  | { kind: 'messaged'; id: string; at: number; by: By; version: number }
 
 export type AskedEvent = Extract<DecisionEvent, { kind: 'asked' }>
 export type PressEvent = Extract<DecisionEvent, { kind: 'pressed' }>
-type Folded = { asked: AskedEvent; firstAt: number; answered?: Extract<DecisionEvent, { kind: 'answered' }>; closed?: Extract<DecisionEvent, { kind: 'closed' }>; press?: PressEvent; claimedAt?: number; deliveryTries?: number; delivered?: true; deliveredAt?: number; undelivered?: true }
+type Folded = { asked: AskedEvent; firstAt: number; answered?: Extract<DecisionEvent, { kind: 'answered' }>; closed?: Extract<DecisionEvent, { kind: 'closed' }>; press?: PressEvent; claimedAt?: number; deliveryTries?: number; delivered?: true; deliveredAt?: number; undelivered?: true; toldCleared?: true; messagedAt?: number }
 
 /** The answers offered where the asker names none. */
 export const DEFAULT_OPTIONS = ['Go', 'Later', 'No']
@@ -216,7 +219,7 @@ export function parseEvent(line: string): DecisionEvent | undefined {
   }
   if (one.kind === 'closed') return typeof one.reason === 'string' ? (one as unknown as DecisionEvent) : undefined
   if (one.kind === 'delivery-claimed' || one.kind === 'delivery-released' || one.kind === 'delivery-failed') return Number.isSafeInteger(one.version) && Number.isFinite(one.pressAt) && typeof one.pressSession === 'string' ? one as unknown as DecisionEvent : undefined
-  if (one.kind === 'delivered') return Number.isSafeInteger(one.version) ? one as unknown as DecisionEvent : undefined
+  if (one.kind === 'delivered' || one.kind === 'messaged') return Number.isSafeInteger(one.version) ? one as unknown as DecisionEvent : undefined
   return undefined
 }
 
@@ -312,7 +315,8 @@ export function prunedLines(lines: readonly string[], now: number, shared: reado
   const otherAsks = new Set(shared.flatMap(one => one.kind === 'asked' && !ownAsks.has(key(one)) ? [key(one)] : []))
   const sharedSettledAt = new Map<string, number>()
   for (const one of shared) {
-    if (one.kind !== 'answered' && one.kind !== 'closed') continue
+    // T566: an answer outlives a clear written after it in another window.
+    if ((one.kind !== 'answered' && one.kind !== 'closed') || (one.kind === 'closed' && one.cleared === true)) continue
     const id = key(one)
     if (otherAsks.has(id)) sharedSettledAt.set(id, Math.max(one.at, sharedSettledAt.get(id) ?? -Infinity))
   }
@@ -332,10 +336,14 @@ export function prunedLines(lines: readonly string[], now: number, shared: reado
     const done = one === undefined ? undefined : settled.get(key(one))?.at
     return done !== undefined && now - done < KEEP_MS
   }).slice(-MOST_LINES))
+  // T566: a mark is of no use once its question is settled, in whichever file; until then it is kept once.
+  const done = new Set([...shared, ...events].flatMap(one => one?.kind === 'answered' || one?.kind === 'closed' ? [key(one)] : []))
+  const marked = new Set<string>()
   return lines.filter((_, i) => {
     const one = events[i]
     if (one === undefined) return false
     const id = key(one)
+    if (one.kind === 'messaged') return !done.has(id) && !marked.has(id) && marked.add(id) !== undefined
     if (otherAsks.has(id)) {
       if (one.kind !== 'answered' && one.kind !== 'closed') return true
       return ticketAnswer.get(id) === one || (settled.get(id) === one && one.at >= (sharedSettledAt.get(id) ?? -Infinity))
@@ -411,7 +419,8 @@ export const ASK_SCHEMA = {
       type: 'string',
       description:
         'The outcome the person is choosing, in plain words, as they read it on the ticket: what will happen, not how. ' +
-        'No file names, branch names, ids or jargon. "Turn on calmer clash marks for the website", not "Merge data/generated-files?".',
+        'At most 30 characters, a whole question the band can show uncut; the detail goes in why. ' +
+        'No file names, branch names, ids or jargon. "Turn on calmer clash marks?", not "Merge data/generated-files?".',
     },
     why: { type: 'string', description: 'One plain sentence: why it is needed now, or what waits on it. Leave the technical detail to details.' },
     ticket: { type: 'string', description: ticketApproval.ticket },
@@ -472,6 +481,10 @@ export function allowsTicketApproval(choice: string, asks: string, title?: strin
   const said = choice.replace(/\s*\(recommended\)\s*$/i, '').trim()
   return ticketApproval.affirmative.test(said) && !ticketApproval.refusal.test(said) && ticketApprovalQuestion(asks, title, decision)
 }
+
+/** A pressed merge or release is a Go only when its words say so (T559). A production press asks for its card, and a record without words stands as it was. */
+export const goesAhead = (one: Pick<Decision, 'choice' | 'isProduction'>): boolean => one.isProduction === true || one.choice === undefined ||
+  (ticketApproval.affirmative.test(one.choice) || shortRow.mergeWords.test(one.choice)) && !ticketApproval.refusal.test(one.choice)
 
 /** The answer word a choice stands for, for the lever and the log. */
 export function answerIs(choice: string): Answer['is'] {
@@ -567,7 +580,10 @@ export function ideaBranches(events: readonly DecisionEvent[], trunk: string): {
 /** A shortened session id, for the ids of detected decisions. */
 const shortSession = (session: string): string => session.replace(/^local_/, '').replace(/[^\w]/g, '').slice(0, 8) || 'chat'
 
-export const waitId = (session: string, toolUseId: string): string => `W-${session.replace(/^local_/, '').slice(0, 8).replace(/[^\w-]/g, '_')}-${toolUseId.slice(0, 8).replace(/[^\w-]/g, '_')}`
+/** T566: every tool-use id starts alike ("toolu_01"), so its end tells the waits apart. The start stays in front of it: there a mod older than
+ *  this one, running beside it, finds the question already filed. At most 28 characters, below `closeIdPrefixLength`. */
+export const waitId = (session: string, toolUseId: string): string =>
+  ['W', session.replace(/^local_/, '').slice(0, 8), toolUseId.slice(0, 8), toolUseId.slice(8).slice(-8)].filter(part => part !== '').join('-').replace(/[^\w-]/g, '_')
 export const isCompactWaitId = (session: string, id: string): boolean => id === waitId(session, 'compact')
 export const waitVersion = (wait: { version?: number }): number => wait.version ?? 1
 export const waitKey = (wait: { id: string; version?: number; revision?: string }): string =>
@@ -617,6 +633,17 @@ export function foldWaits(events: readonly DecisionEvent[], onVersion?: (fold: F
       continue
     }
     if (was === undefined || (one.version !== undefined && one.version !== waitVersion(was.asked))) continue
+    // T566: two windows can clear and answer the same question. The answer stands in every reader, whichever came first.
+    if (one.kind === 'closed' && one.cleared === true && (was.press !== undefined || was.answered !== undefined)) continue
+    if ((one.kind === 'pressed' || one.kind === 'answered') && was.closed?.cleared === true) delete was.closed
+    if (one.kind === 'delivered' && one.cleared === true) {
+      if (one.by.session === was.asked.by.session) was.toldCleared = true
+      continue
+    }
+    if (one.kind === 'messaged') {
+      if (one.by.session === was.asked.by.session) was.messagedAt ??= one.at
+      continue
+    }
     if (one.kind === 'delivery-failed') {
       if (one.pressSession !== '' && was.press?.at === one.pressAt && was.press.session === one.pressSession) was.undelivered = true
       continue
@@ -681,14 +708,14 @@ export function versionedAsk(event: AskedEvent, events: readonly DecisionEvent[]
   return { ...event, version: waitVersion(prior.asked) + 1 }
 }
 
-/** Some engine tool ids share a prefix. Keep the short id until it collides. */
+/** The same call keeps the id it was first filed under, by this mod or an older one. Two calls whose short ids collide are told apart by a number. */
 export function uniqueWait(event: AskedEvent, events: readonly DecisionEvent[]): AskedEvent {
   if (event.toolUseId === undefined) return event
-  const matches = events.filter((one): one is AskedEvent => one.kind === 'asked' && (one.id === event.id || one.id.startsWith(`${event.id}-`)))
-  const same = matches.find(one => one.by.session === event.by.session && one.toolUseId === event.toolUseId)
+  const asks = events.filter((one): one is AskedEvent => one.kind === 'asked')
+  const same = asks.find(one => one.by.session === event.by.session && one.toolUseId === event.toolUseId)
   if (same !== undefined) return { ...event, id: same.id }
   let id = event.id
-  for (let n = 2; matches.some(one => one.id === id); n += 1) id = `${event.id}-${n}`
+  for (let n = 2; asks.some(one => one.id === id); n += 1) id = `${event.id}-${n}`
   return { ...event, id }
 }
 
@@ -713,15 +740,78 @@ export function startedWaits(events: readonly DecisionEvent[], by: By, others: r
     .map(({ asked }): DecisionEvent => ({ kind: 'closed', id: asked.id, at: now, by, version: waitVersion(asked), reason: noDrift.started }))
 }
 
+/** A question a chat put to the person: filed with the ask tool, or a next-step question or card. Not the engine's prompts, git's own merges and releases, or the guide's. */
+const isChatQuestion = ({ source, auto }: AskedEvent): boolean =>
+  source === 'filed' ? auto === undefined || auto === 'start' : source === 'question' && (auto === 'wrap-up' || auto === 'question')
+
 /**
- * T358: this chat's open next-step questions as the panes show them (one per question), oldest first: what its next message may answer.
- * T383: `repeated` names filed asks that a next-step question of the same turn repeated, so they are named too.
+ * T358, T566: this chat's open questions as the panes show them (one per question), oldest first: what its next message may answer.
+ * Read from the log alone, so a reload or a /clear loses none. A start card closes by itself, so it is not
+ * named; a production question is, until it is pressed or closed. `onScreen` holds the calls whose card is still up in this chat.
  */
-export function openQuestions(events: readonly DecisionEvent[], session: string, repeated: ReadonlySet<string> = new Set()): AskedEvent[] {
+export function openQuestions(events: readonly DecisionEvent[], session: string, onScreen: ReadonlySet<string> = new Set()): AskedEvent[] {
+  if (session === '') return []
   const folds = foldWaits(events)
   const hidden = olderCopies(folds)
-  return [...folds].filter(([id, { asked, answered, closed }]) => answered === undefined && closed === undefined && (asked.auto === 'wrap-up' || repeated.has(id)) && asked.by.session === session && !hidden.has(id))
+  return [...folds].filter(([id, fold]) => fold.answered === undefined && fold.closed === undefined && fold.asked.by.session === session && !hidden.has(id)
+    && isChatQuestion(fold.asked) && fold.asked.auto !== 'start' && !(fold.asked.toolUseId !== undefined && onScreen.has(fold.asked.toolUseId)))
     .sort(([a, one], [b, two]) => one.firstAt - two.firstAt || (a < b ? -1 : 1)).map(([, { asked }]) => asked)
+}
+
+/** T566: the open older copies behind this question: a chat that withdraws it withdraws them too, or the next copy would show. */
+export function hiddenCopies(events: readonly DecisionEvent[], id: string): AskedEvent[] {
+  const folds = foldWaits(events)
+  return [...olderCopies(folds)].flatMap(([copy, newest]) => newest === id ? [folds.get(copy)!.asked] : [])
+}
+
+/**
+ * T566: what the pane needs to let the person clear an open question: the key `clearFromPane` takes and the question's age.
+ * Undefined where there is nothing to clear: git raises its merges and releases again, a prompt is answered in its chat, the guide has its own Skip.
+ * So is the engine's own question card, until its chat is gone.
+ */
+export function clearOffer(decision: Decision, yard: Pick<Yard, 'at' | 'actors'>): { key: string; ageMs: number } | undefined {
+  if ((decision.source !== 'filed' && decision.openOnly !== true) || decision.setup === true || isQuietPress(decision.id) || decision.answer !== undefined || decision.settledAt !== undefined) return undefined
+  if (decision.isCard === true && yard.actors.some(actor => askedByActor(decision, actor))) return undefined
+  // The pane's yard already carries the version in the id.
+  return { key: readWaitKey(decision.id).id === decision.id ? waitKey(decision) : decision.id, ageMs: Math.max(0, yard.at - decision.since) }
+}
+
+/** T566: this chat's open questions the person has now sent a message past, each marked once. */
+export function messagedMarks(events: readonly DecisionEvent[], open: readonly AskedEvent[], by: By, now: number): DecisionEvent[] {
+  const folds = foldWaits(events)
+  return open.filter(one => folds.get(one.id)?.messagedAt === undefined).map(one => ({ kind: 'messaged', id: one.id, at: now, by, version: waitVersion(one) }))
+}
+
+/**
+ * T566: a question that may be answered already: the person has sent a message in the asking chat since, it has waited a day,
+ * or that chat is gone (no actor stands for it, as its dashed outline says). Never one the person could not clear, nor a start card.
+ */
+export function isOldQuestion(yard: Pick<Yard, 'at' | 'actors'>, decision: Decision): boolean {
+  const offer = clearOffer(decision, yard)
+  if (offer === undefined || decision.asks === 'start') return false
+  return decision.messaged === true || offer.ageMs >= thresholds.oldQuestionHours * thresholds.hourMs || !yard.actors.some(actor => askedByActor(decision, actor))
+}
+
+/** T566: the line that clears one open question for the person, checked against the latest log, or why there is none. Never an answer. */
+export function clearPlan(events: readonly DecisionEvent[], key: string, now: number, by: By): { close: DecisionEvent; why?: undefined } | { close?: undefined; why: string } {
+  const { id, version } = readWaitKey(key)
+  const fold = foldWaits(events).get(id)
+  if (fold === undefined || !isChatQuestion(fold.asked)) return { why: noDrift.notOpen }
+  if (waitVersion(fold.asked) !== version) return { why: noDrift.changed }
+  const answer = fold.answered?.choice ?? fold.press?.choice
+  if (answer !== undefined) return { why: noDrift.alreadyDecided(answer) }
+  if (fold.closed !== undefined) return { why: noDrift.alreadyClosed }
+  return { close: { kind: 'closed', id, at: now, by, version, reason: noDrift.clearedReason, cleared: true } }
+}
+
+/** T566: the log as if nobody had cleared this question: what an answer held meanwhile is judged by. */
+export const withoutClears = (events: readonly DecisionEvent[], id: string): DecisionEvent[] =>
+  events.filter(one => !(one.kind === 'closed' && one.cleared === true && one.id === id))
+
+/** T566: this chat's questions the person cleared and it has not been told of. */
+export function clearedQuestions(events: readonly DecisionEvent[], session: string): AskedEvent[] {
+  if (session === '') return []
+  return [...foldWaits(events).values()].filter(one => one.closed?.cleared === true && one.toldCleared !== true && one.asked.by.session === session).map(one => one.asked)
 }
 
 const questionSaid = (title: string) => title.trim().replace(/\s+/g, ' ').toLowerCase()
@@ -917,7 +1007,7 @@ export function decisionsOf(input: Inputs): Pick<Yard, 'decisions' | 'answers' |
     const answered = fold.answered
     const production = isProductionWait(fold)
     const delivery = fold.press?.message === undefined ? undefined : fold.delivered ? 'delivered' : 'queued'
-    const settledAt = isSettledByGit || isReleased ? now : !production && delivery !== 'queued' && answered !== undefined && ((fold.delivered === true && !isGit && ask.asks !== 'merge' && ask.asks !== 'release') || answeredSettled(askedBy, answered.at)) ? answered.at : undefined
+    const settledAt = isSettledByGit || isReleased ? now : !production && delivery !== 'queued' && answered !== undefined && ((fold.delivered === true && !isGit && (ask.asks !== 'merge' && ask.asks !== 'release' || !goesAhead(answered))) || answeredSettled(askedBy, answered.at)) ? answered.at : undefined
     if (answered !== undefined) answers.push(answerOf(id, ask, answered))
     seen.add(id)
     if (settledAt !== undefined) continue
@@ -935,6 +1025,7 @@ export function decisionsOf(input: Inputs): Pick<Yard, 'decisions' | 'answers' |
       ...(ask.revision === undefined ? {} : { revision: ask.revision }),
       ...(ask.quiet === undefined ? {} : { quiet: ask.quiet }),
       ...(openOnly ? { openOnly: true as const } : {}),
+      ...(ask.auto === 'question' ? { isCard: true as const } : {}),
       ...(ask.boxOptions === undefined ? {} : { boxOptions: ask.boxOptions }),
       asks: ask.asks,
       title: ask.title,
@@ -956,6 +1047,7 @@ export function decisionsOf(input: Inputs): Pick<Yard, 'decisions' | 'answers' |
       ...(isProduction ? { isProduction: true as const } : {}),
       session: (ask.to ?? (isGit ? (now$?.to?.replace(/^chat:/, '') ?? session) : ask.by.session)) || undefined,
       ...(askedByName === undefined ? {} : { askedByName }),
+      ...(fold.messagedAt === undefined ? {} : { messaged: true as const }),
     })
   }
 
@@ -1150,7 +1242,7 @@ export function pressPlan(decision: Decision | undefined, id: string, version: n
     (loggedVersion < shownVersion || (loggedVersion === shownVersion && revisionChanged))
   const fold = supersedes ? undefined : prior
   if ((fold !== undefined && loggedVersion !== version) || (decision !== undefined && (shownVersion !== version || decision.revision !== revision))) return { why: noDrift.changed }
-  const previous = fold?.answered?.choice ?? fold?.press?.choice ?? fold?.closed?.reason ?? decision?.choice ?? decision?.answer?.is
+  const previous = fold?.answered?.choice ?? fold?.press?.choice ?? (fold?.closed?.cleared === true ? undefined : fold?.closed?.reason) ?? decision?.choice ?? decision?.answer?.is
   if (previous !== undefined) return { why: noDrift.alreadyDecided(previous) }
   if (decision === undefined || decision.settledAt !== undefined || (!canAnswer(decision) && !opensCard(decision))) return { why: noDrift.notOpen }
   if (decision.isProduction && current.some(one => one.id !== id && one.isProduction && one.answer !== undefined && one.settledAt === undefined && !deliveryFailed(folds.get(one.id)))) return { why: noDrift.productionPending }
@@ -1235,7 +1327,7 @@ export function retireGoneDeliveries(events: readonly DecisionEvent[], by: By, n
     : [{ kind: 'closed', id: one.asked.id, version: waitVersion(one.asked), at: Math.max(now, one.press.at), by, reason: noDrift.notOpen }])
 }
 
-export const isProductionWait = (one: Folded) => one.asked.isProduction === true || one.asked.options[0] === CONFIRM_IN_CHAT
+export const isProductionWait = (one: Pick<Folded, 'asked'>) => one.asked.isProduction === true || one.asked.options[0] === CONFIRM_IN_CHAT
 const deliveryFailed = (one: Folded | undefined): boolean => one?.undelivered === true && one.delivered !== true
 const deliveryFolds = (events: readonly DecisionEvent[], session: string, now?: number): PendingDelivery[] =>
   [...foldWaits(events, undefined, now).values()].filter((one): one is PendingDelivery => one.press?.to === session && one.press.message !== undefined && one.answered !== undefined)

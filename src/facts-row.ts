@@ -24,7 +24,7 @@ export type FactsControl = { label: string; choice?: string }
 export type PackedFacts = NonNullable<ReturnType<typeof packFactsControls>> & { showFacts: boolean }
 
 const isControlLabel = (label: string): boolean =>
-  label === ticketTab.hide || label === ticketBand.undo || label === ticketTab.answer || label === ticketTab.details
+  label === ticketTab.hide || label === ticketBand.undo || label === ticketBand.clearIt || label === ticketTab.answer || label === ticketTab.details
 
 export function labelFactsControls(controls: readonly FactsControl[]): FactsControl[] {
   const used = new Set(controls.map(control => control.label))

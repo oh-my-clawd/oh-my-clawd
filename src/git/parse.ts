@@ -202,6 +202,12 @@ export function parseMergeTree(exitCode: number, stdout: string): string[] | und
   return [...new Set(lines.slice(1, end < 0 ? undefined : end).filter(one => one !== ''))]
 }
 
+/** A ref's log file (`logs/refs/heads/x`): each commit it was moved to, oldest first, when (epoch ms), and by what. */
+export const parseReflog = (text: string): { to: string; at: number; by: string }[] => text.split('\n').flatMap(line => {
+  const [, to, at, by = ''] = /^[0-9a-f]+ ([0-9a-f]+) .*> (\d+) [+-]\d+(?:\t(.*))?$/.exec(line.replace(/\r$/, '')) ?? []
+  return to === undefined ? [] : [{ to, at: Number(at) * 1000, by }]
+})
+
 /** Lines of output, trimmed, empties dropped. */
 export const linesOf = (text: string): string[] => text.split('\n').map(one => one.trim()).filter(one => one !== '')
 

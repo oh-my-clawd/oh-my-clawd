@@ -10,7 +10,7 @@ import { menuOf, pillColumns } from '../answering.ts'
 import { orderedOpenWaits, signalTitle } from '../signals.ts'
 import { crossesBox, mergeMark, mergeSignalBox, plateauStart, type MapTrack, type Point } from '../yard-track.ts'
 import { critterAction, critterArt, sceneBuilder } from './scene.ts'
-import { fitLabel, monoScale, neonLettering, neonTitle, roofTagWidth, textAdvance, textWidth } from './text-width.ts'
+import { fitLabel, monoScale, neonLettering, neonTitle, restingNeonTitle, roofTagWidth, textAdvance, textWidth } from './text-width.ts'
 
 type Verdict = keyof typeof w.verdict
 export { crossesBox, type MapTrack } from '../yard-track.ts'
@@ -30,6 +30,8 @@ export type SidingOrder = ReadonlyMap<string, -1 | 1>
 export type YardMap = Scene & {
   yard: Yard; mid: number; lanes: { cars: MapCar[]; lane: { name: string } }[]
   resorted?: boolean; sidingOrder: SidingOrder
+  /** T563: whether the queue's cars grew to their names, and what that was chosen for. */
+  way?: 'grown' | 'plain'; wayKey?: string
   sidings: MapSiding[]; queue: MapCar[]; release: MapCar; queueSignal?: MapSignal
   /** Tip identities in order of arrival, including cars behind the overflow count. */
   queueOrder: Map<string, number>
@@ -108,9 +110,14 @@ export function yardTitleFits(map: TitleMap) {
     let end = map.width - g.mainEnd
     for (const other of titles) if (other.car !== car && other.bounds.x > start && overlapsVertically(bounds, other.bounds))
       end = Math.min(end, other.bounds.x - g.titleClearance)
-    for (const {owner, bounds: obstacle} of obstacles) if (owner !== car && obstacle.x + obstacle.w > start && overlapsVertically(bounds, obstacle))
+    // T563: on main a resting name stays inside its own car; a siding's still runs over free track (T198).
+    const onMain = car.stage === 'queue' || car.stage === 'release'
+    // A lever that grazes the tail of a car on main starts left of its name: no cut clears it, so it must not blank the name.
+    for (const {owner, bounds: obstacle} of obstacles) if (owner !== car && obstacle.x + obstacle.w > start && overlapsVertically(bounds, obstacle) &&
+      !(onMain && obstacle.x <= start))
       end = Math.min(end, obstacle.x - g.titleClearance)
-    return [car, neonTitle(car.title, car.titleWidth, end - start)] as const
+    if (!onMain) return [car, neonTitle(car.title, car.titleWidth, end - start)] as const
+    return [car, restingNeonTitle(car.title, car.titleWidth, Math.min(end, car.x + car.w - g.titleRight) - start)] as const
   }))
 }
 
@@ -198,7 +205,7 @@ function cutAfter(siding: MapSiding, other: MapSiding): number | undefined {
 
 /** Place oldest first, using more of the available track when the fleet is sparse.
  * A level can be reused after its return, provided the new fork clears the points. */
-function sidingsFor(rows: BranchRow[], width: number, height: number, right: number, lowerRight: number, queueXs: number[],
+function sidingsFor(rows: BranchRow[], width: number, height: number, right: number, lowerRight: number, queueSeats: {x: number; w: number}[],
   now: number, cap: (a: Actor) => boolean, before?: YardMap, order?: SidingOrder): {sidings: MapSiding[]; mid: number; resorted?: true} {
   let mid = before?.mid ?? height / 2
   const first = g.mainStart + g.carGap
@@ -336,7 +343,7 @@ function sidingsFor(rows: BranchRow[], width: number, height: number, right: num
   const missesRiderOrSignal = (sidings: MapSiding[], fresh: MapSiding[]) => fresh.some(({car, signal}) =>
     (car.rider || signal) && !sidings.some(s => s.car.key === car.key))
   let fresh: ReturnType<typeof sidingsFor> | undefined
-  const freshPlan = () => fresh ??= sidingsFor(rows, width, height, right, lowerRight, queueXs, now, cap)
+  const freshPlan = () => fresh ??= sidingsFor(rows, width, height, right, lowerRight, queueSeats, now, cap)
   const contains = (sidings: MapSiding[], name: string) => sidings.some(s => s.car.key === name)
   const cuts = (sidings: MapSiding[]) => sidings.filter(s => s.track.start).length
   const savesRamps = (sidings: MapSiding[], alternative: MapSiding[]) =>
@@ -347,7 +354,7 @@ function sidingsFor(rows: BranchRow[], width: number, height: number, right: num
     // Queue growth reserves the main line here. A standing return can keep its
     // coordinates when its car and return rail still clear the queue.
     const queueRoom = carBox({ x: right, y: mid, w: width - right })
-    const queueBoxes = queueXs.map(x => carBox({ x, y: mid, w: carWidth }))
+    const queueBoxes = queueSeats.map(({x, w}) => carBox({ x, y: mid, w }))
     const blockedByQueue = (siding: MapSiding) => carsTooClose(carBox(siding.car), queueRoom) ||
       queueBoxes.some(box => crossesBox(siding.track, box))
     const newcomers: number[] = []
@@ -732,7 +739,8 @@ const queueCountLabel = (waiting: number, signalX: number, mid: number): MapLabe
   ({text: carriageCount(waiting), x: signalX - 9, y: mid + 19, size: 11, weight: 400, room: 26})
 
 export function sideYardMap(yard: Yard, width: number, room?: number, before?: YardMap, remembered?: SidingOrder): YardMap {
-  const s = yardSide, flat = layoutYardMap(yard, width, projectPaneMinHeight, before?.side?.flat ?? before, remembered)
+  // T563: the side form's queue keeps its plain cars.
+  const s = yardSide, flat = layoutYardMap(yard, width, projectPaneMinHeight, before?.side?.flat ?? before, remembered, false)
   const active = oldestFirst(branchRows(yard)), {rows: most, mid, height} = sideFit(active.length, room)
   const waits = openWaits(yard.decisions)
   const ranked = active.map(row => {
@@ -800,7 +808,8 @@ export function sideYardMap(yard: Yard, width: number, room?: number, before?: Y
   return yardMapInteraction(map)
 }
 
-export function layoutYardMap(yard: Yard, width: number, height: number, before?: YardMap, remembered?: SidingOrder): YardMap {
+export function layoutYardMap(yard: Yard, width: number, height: number, before?: YardMap, remembered?: SidingOrder,
+  grows = true): YardMap {
   const releaseX = width - g.releaseInset
   const cap = (a: Actor) => isOrchestrator(yard, a)
   const rows = branchRows(yard)
@@ -838,9 +847,39 @@ export function layoutYardMap(yard: Yard, width: number, height: number, before?
     if (branch === undefined && lane === undefined) return lanesInQueue.size === 1
     return visibleQueue.some(tip => (branch === undefined || branch === tip.branch) && (lane === undefined || lane === queueLanes.get(tip)))
   }), yard.actors)
-  const queueX = (i: number) => signalX - g.signalGap - carWidth - i * (carWidth + g.queueGap)
-  const right = (count ? queueX(count - 1) : queueAsk ? signalX : releaseX) - g.junctionClearance
-  const {sidings, mid, resorted} = sidingsFor(active, width, height, right, lowerRight, visibleQueue.map((_, i) => queueX(i)), yard.at, cap, stable, order)
+  const queueTitle = (tip: Tip) => {
+    const ticket = queuedTicket(tip)
+    return ticket ? shortTitle(ticket.title) : titleOf(tip.branch)
+  }
+  // T563: a grown queue car holds its name. The queue stands back from its signal by the widths it has.
+  const seatsFor = (way: 'grown' | 'plain') => {
+    let seatEnd = signalX - g.signalGap
+    return visibleQueue.map(tip => {
+      const needed = Math.ceil(textAdvance(queueTitle(tip), 'words', letters.titleWeight, letters.titleSize)) + g.titleInset + g.titleRight
+      const w = way === 'grown' ? Math.min(g.hullMax, Math.max(carWidth, needed)) : carWidth
+      const x = seatEnd - w
+      seatEnd = x - g.queueGap
+      return {x, w}
+    })
+  }
+  const lay = (way: 'grown' | 'plain') => {
+    const seats = seatsFor(way)
+    const right = (seats.at(-1)?.x ?? (queueAsk ? signalX : releaseX)) - g.junctionClearance
+    const plan = sidingsFor(active, width, height, right, lowerRight, seats, yard.at, cap, stable, order)
+    return {way, seats, ...plan}
+  }
+  // T563: the queue grows only when that hides no more branches than plain cars would.
+  const grownSeats = seatsFor('grown')
+  const choose = () => {
+    if (!grows || grownSeats.every(seat => seat.w === carWidth)) return lay('plain')
+    const grown = lay('grown')
+    if (grown.sidings.length === active.length) return grown
+    const plain = lay('plain')
+    return grown.sidings.length >= plain.sidings.length ? grown : plain
+  }
+  // A standing Yard keeps its way until its width, its branches or its queue change.
+  const wayKey = JSON.stringify([width, active.map(row => row.branch.name).sort(), grownSeats.map((seat, i) => [tipKey(visibleQueue[i]), seat.w])])
+  const {way, seats, sidings, mid, resorted} = stable?.way && stable.wayKey === wayKey ? lay(stable.way) : choose()
   const sidingOrder = rememberSidings(active, sidings, mid, order)
   outlineAskers(yard, sidings)
   const releaseLabels = yard.lanes.length > 1 ? yard.lanes.map(lane => w.liveChip(lane.name, lane.live?.version)).join(words.separator) : ''
@@ -850,9 +889,10 @@ export function layoutYardMap(yard: Yard, width: number, height: number, before?
   const queue = visibleQueue.map((q, i) => {
     const ticket = queuedTicket(q)
     const lane = yard.lanes.findIndex(l => l.id === queueLanes.get(q))
-    return carFor(q.branch, queueX(i), mid,
-      lane < 0 ? yard.lanes.length : lane, 'queue', ticket ? shortTitle(ticket.title) : titleOf(q.branch),
-      [q.branch, ticket?.id, ticket?.title, w.queued].filter(Boolean).join(words.separator), ticket?.id)
+    return carFor(q.branch, seats[i].x, mid,
+      lane < 0 ? yard.lanes.length : lane, 'queue', queueTitle(q),
+      [q.branch, ticket?.id, ticket?.title, w.queued].filter(Boolean).join(words.separator), ticket?.id,
+      undefined, false, 'idle', undefined, seats[i].w)
   })
   const queueSignal = queue.length || queueAsk
     ? { at: {x: signalX, y: mid}, decision: queueAsk, title: queueAsk?.title ?? w.releaseSignal,
@@ -896,7 +936,7 @@ export function layoutYardMap(yard: Yard, width: number, height: number, before?
   const inviteRoom = inviteText === undefined ? 0 : textWidth(inviteText, 'words', 400, captionLimits.font)
   const invite = inviteText === undefined ? undefined : {text: inviteText, x: Math.round((width - inviteRoom) / 2), y: mid - 16, size: captionLimits.font, weight: 400, room: inviteRoom}
   const trunk = trunkLabel(yard.repo.trunk || w.main, mid)
-  const map = { yard, width, height, mid, sidings, queue, release, queueOrder, queueSignal, trunk, legend, areas, key: hasBranch ? key : [], foot, overflow, queueOverflow, hidden, unmanned, resorted, sidingOrder,
+  const map = { yard, width, height, mid, sidings, queue, release, queueOrder, queueSignal, trunk, legend, areas, key: hasBranch ? key : [], foot, overflow, queueOverflow, hidden, unmanned, resorted, sidingOrder, way, wayKey,
     ...(invite ? {invite} : {}), ...(yard.repo.isUnborn ? {noRelease: true as const} : {}) }
   for (const [car, fit] of yardTitleFits(map)) car.lettering = { ...car.lettering, ...fit }
   return yardMapInteraction(map)

@@ -144,8 +144,8 @@ export function titleLookup(git: RepositoryFolders, sessions: readonly AppSessio
   }
 }
 
-/** Use desktop activity only when the newest heartbeat for that session has gone quiet. */
-export function currentBeats(heartbeats: readonly Heartbeat[], sessions: readonly AppSession[], git: RepositoryFolders, now?: number) {
+/** Use desktop activity only when the newest heartbeat for that session has gone quiet. `listedAt`: when the app was asked for `sessions`. */
+export function currentBeats(heartbeats: readonly Heartbeat[], sessions: readonly AppSession[], git: RepositoryFolders, now?: number, listedAt?: number) {
   const beats = new Map<string, Heartbeat>()
   for (const one of heartbeats) {
     const id = heartbeatActorId(one)
@@ -158,6 +158,8 @@ export function currentBeats(heartbeats: readonly Heartbeat[], sessions: readonl
     const beat = beats.get(id)
     if (!beat || !isInsideAny(row.cwd, [...roots, beat.cwd])) continue
     if (!beat.ended && (now === undefined || now - beat.at <= LAST_SEEN_MS)) continue
+    // crew-4: a list older than the chat's last word still says it runs.
+    if (row.isRunning && beat.ended && listedAt !== undefined && beat.at > listedAt) continue
     if (!row.isRunning && (row.lastActivityAt === undefined || row.lastActivityAt <= beat.at)) continue
     // An idle desktop reports when the turn ended; subsequent observations must not extend it.
     beats.set(id, { ...beat, cwd: row.cwd, branch: undefined, worktree: undefined,
@@ -191,8 +193,8 @@ function unresolvedRows(rows: readonly AppSession[], beats: readonly Heartbeat[]
   return found
 }
 
-export function rosterOf(heartbeats: readonly Heartbeat[], sessions: readonly AppSession[], tickets: Tickets, git: Pick<GitRead, 'root' | 'worktrees' | 'trunk'> & Partial<Pick<GitRead, 'branches'>>, claimants: readonly string[] = [], now?: number, transcriptTitles?: ReadonlyMap<string, string>, codex: readonly CodexRun[] = [], previousCodex?: ReadonlyMap<string, Actor>, observer?: string): Roster {
-  const beats = currentBeats(heartbeats, sessions, git, now)
+export function rosterOf(heartbeats: readonly Heartbeat[], sessions: readonly AppSession[], tickets: Tickets, git: Pick<GitRead, 'root' | 'worktrees' | 'trunk'> & Partial<Pick<GitRead, 'branches'>>, claimants: readonly string[] = [], now?: number, transcriptTitles?: ReadonlyMap<string, string>, codex: readonly CodexRun[] = [], previousCodex?: ReadonlyMap<string, Actor>, observer?: string, listedAt?: number): Roster {
+  const beats = currentBeats(heartbeats, sessions, git, now, listedAt)
   const repoFolders = [git.root, ...git.worktrees.map(tree => tree.path)]
   const folders = [...repoFolders, ...[...beats.values()].map(one => one.cwd)]
   // #27: a chat started in a subfolder of the checkout or a worktree is here too.

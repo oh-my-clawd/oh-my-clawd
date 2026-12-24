@@ -98,14 +98,15 @@ function revertedOnTrunk(trunk: Walk): Set<string> {
   const bySha = new Map(trunk.commits.map(commit => [commit.sha, commit]))
   // Newest descendants first, so a revert that is itself reverted has no effect.
   for (const { sha, subject, body } of trunk.commits) {
-    const original = ticketRevertSubject.exec(subject)?.[1]
-    if (original === undefined || reverted.has(sha)) continue
+    const [, verb, quoted] = ticketRevertSubject.exec(subject) ?? []
+    if (quoted === undefined || reverted.has(sha)) continue
     const target = ticketRevertTarget.exec(body)?.[1]
     if (target !== undefined) {
       reverted.add(target)
       continue
     }
-    // With just a quoted subject, take the nearest exact match in its ancestry.
+    // With just a quoted subject, take the nearest exact match in its ancestry. A re-apply undoes that subject's revert.
+    const original = verb === 'Reapply' ? `Revert "${quoted}"` : quoted
     const next = [...(trunk.parents.get(sha) ?? [])]
     const seen = new Set<string>()
     for (let i = 0; i < next.length; i++) {

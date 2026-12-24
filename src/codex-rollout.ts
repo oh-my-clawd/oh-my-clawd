@@ -102,7 +102,7 @@ async function lastEvent(file: FileHandle, size: number, after: number): Promise
     const payload = field(line, '"payload"')
     if (payload === undefined) continue
     const event = stringAt(line, field(line, '"type"', payload))
-    if (event !== 'task_started' && event !== 'task_complete') continue
+    if (event !== 'task_started' && event !== 'task_complete' && event !== 'turn_aborted') continue
     if (i < lines.length - 1 || valueEnd(line, 0) === line.trimEnd().length) return event
   }
   return undefined

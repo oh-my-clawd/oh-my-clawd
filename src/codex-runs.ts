@@ -3,7 +3,7 @@ import { codexRuns as limits, type CodexAction } from './words.ts'
 
 export type CodexWorktree = { path: string; branch?: string }
 export type CodexRepo = { root: string; worktrees: readonly CodexWorktree[] }
-export type Rollout = { id: string; timestamp: string; cwd: string; event?: 'task_started' | 'task_complete' }
+export type Rollout = { id: string; timestamp: string; cwd: string; event?: 'task_started' | 'task_complete' | 'turn_aborted' }
 export type CodexRun = Rollout & { mtime: number; state: 'running' | 'ended'; doneAt?: number }
 export type CodexPose = { action: CodexAction; since: number }
 
@@ -118,7 +118,8 @@ export async function readCodexRuns(sessions: string, repo: CodexRepo, now: numb
       const prior = cache.get(path)
       const same = prior?.rollout?.id === found.id ? prior : undefined
       // An append can push an event outside the tail. Keep the last one seen for this rollout.
-      const event = found.event ?? same?.rollout?.event
+      // After an interruption only a new turn writes that much, so its start left the tail too.
+      const event = found.event ?? (same?.rollout?.event === 'turn_aborted' ? undefined : same?.rollout?.event)
       // Play for a full round from observation. Cold reads of old completed logs stay ended.
       let doneAt: number | undefined
       if (event === 'task_complete') {
@@ -130,7 +131,7 @@ export async function readCodexRuns(sessions: string, repo: CodexRepo, now: numb
   }
   return [...cache.values()].flatMap(({ mtime, rollout, doneAt }) => rollout === undefined ? [] : [{
     ...rollout, mtime, ...(doneAt === undefined ? {} : { doneAt }),
-    // A long rollout can lose its start from the tail. Completion is the final record.
-    state: rollout.event !== 'task_complete' && now - mtime <= limits.quietMs ? 'running' as const : 'ended' as const,
+    // A long rollout can lose its start from the tail. Completion or an interruption is the final record.
+    state: rollout.event !== 'task_complete' && rollout.event !== 'turn_aborted' && now - mtime <= limits.quietMs ? 'running' as const : 'ended' as const,
   }])
 }

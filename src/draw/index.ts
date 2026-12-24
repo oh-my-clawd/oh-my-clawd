@@ -438,7 +438,7 @@ export function ticketWriter(scene: TicketDrawing, clock?: TicketClock, heldId?:
       body += shift ? '<g>'+shift+header+'</g>' : header
     }
     // The glass behind the native Full/Compact label; hooks/register.tsx puts its Button on the same row (1 when folded).
-    const fullPill = first && !scene.side ? width-captionLimits.right-ticketFold.pillWidth : undefined
+    const fullPill = first && !scene.side && !scene.noPill ? width-captionLimits.right-ticketFold.pillWidth : undefined
     if (fullPill !== undefined) body += glassPill(fullPill,scene.folded ? 20 : 0,ticketFold.pillWidth,scene.folded ? ticketFold.full : ticketFold.compact)
     const sample = { animate:!!clock && !activeCue?.reduced, seconds:clock?.seconds ?? 0 }
     const flight = clock?.helperHop

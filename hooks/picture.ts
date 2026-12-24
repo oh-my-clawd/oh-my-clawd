@@ -115,6 +115,10 @@ export function crewPaneFor(yard: Yard, slot: number, contexts?: ReadonlyMap<str
     return lit === source ? picture : { ...picture, source:lit }
   }
   const crew = crewOf(yard, contexts, flight?.home)
+  const hiddenChats = (stops: CrewSvg['stops']) => {
+    const shown = new Set(stops.map(stop => stop.chat.id))
+    return waitingFirst(crew.chats.filter(chat => !shown.has(chat.id)))
+  }
   // H9: Crew reserves only the bar; its own rows grow it. No tab keeps the six-lane Tickets height.
   const paneHeight = projectPaneMinHeight
   const layout = slot >= crewLimits.minWidth ? crewLayout(crew, slot, paneHeight) : undefined
@@ -140,6 +144,9 @@ export function crewPaneFor(yard: Yard, slot: number, contexts?: ReadonlyMap<str
       const source = prior.travelAt === undefined ? advanced : seekCrewTravel(advanced, now! - prior.travelAt)
       if (source.length <= sourceBudget) {
         prior.at = now!
+        // T562: chats the board hides can swap under an unchanged count, so "+N more" lists today's.
+        const { more, stops: drawn } = prior.picture
+        if (more) prior.picture.more = { ...more, chats: hiddenChats(drawn) }
         return withEntry(source === prior.picture.source ? prior.picture : { ...prior.picture, source })
       }
     }
@@ -156,7 +163,7 @@ export function crewPaneFor(yard: Yard, slot: number, contexts?: ReadonlyMap<str
     const hover = crewHover(layout, flight?.onBar)
     if (source.length <= sourceBudget && hover.length <= sourceBudget) {
       const nextAt = Math.min(until > 0 ? until : Infinity, flight?.nextAt ?? Infinity, replayDue ?? Infinity)
-      const shown = new Set(stops.map(stop => stop.chat.id)), hidden = waitingFirst(crew.chats.filter(chat => !shown.has(chat.id)))
+      const hidden = hiddenChats(stops)
       // The row a press takes over words on this baseline, as a stop's (register.tsx).
       const note = layout.lines.find(line => line.kind === 'note'), footer = crewFooter(crew, layout), row = (baseline: number) => (Math.round(baseline / paneRowPx) - 1) * paneRowPx
       const box = !layout.more || !hidden.length ? undefined : note ? { x: note.x - 4, y: row(note.labels[0]!.y), w: note.end - note.x + 4, h: paneRowPx }
@@ -811,14 +818,19 @@ function railSlides(at: number, prior: ReadonlyMap<number, TicketRailSlide>, lan
 /** The first snapshot establishes the one clock for the car lights. Native pose
  * phases retain their wall-clock stagger across new snapshots and lane splits. */
 export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?: string, room?: number, folded=false, caption:CaptionLine=emptyCaption,
-  { reissue = false, sheet = false, replay = replayForTickets(yard, now ?? yard.at, now !== undefined), card, fixed = false }:
-  { reissue?: boolean; sheet?: boolean; replay?: ReturnType<typeof replayForTickets>; card?: TicketCardInput; fixed?: boolean } = {}): TicketDrawn {
+  { reissue = false, sheet = false, replay = replayForTickets(yard, now ?? yard.at, now !== undefined), card, fixed = false, onlySmall = false }:
+  { reissue?: boolean; sheet?: boolean; replay?: ReturnType<typeof replayForTickets>; card?: TicketCardInput; fixed?: boolean; onlySmall?: boolean } = {}): TicketDrawn {
   let stillSig:string|undefined
   // T96: under the board's width the stations of the side board stand in for it, as one picture like the Small board.
   const sidePane = slot < TICKET_GRID_MIN
   if (sidePane && yard.tickets?.isOn) folded = true
   const fixedBoard = fixed && !folded && !sidePane
-  const board = (of: Yard) => sidePane ? sideTicketGrid(of,slot,yard.at,undefined,room) : neonTicketGrid(of,slot,yard.at,undefined,room,folded,false,undefined,fixed)
+  const board = (of: Yard) => {
+    if (sidePane) return sideTicketGrid(of,slot,yard.at,undefined,room)
+    const scene = neonTicketGrid(of,slot,yard.at,undefined,room,folded,false,undefined,fixed)
+    // T559: where only Small fits, its "Full" pill would do nothing, so it is not drawn.
+    return onlySmall && !Array.isArray(scene) ? { ...scene, noPill: true } : scene
+  }
   const paneHeight = folded ? ticketFold.height+captionLimits.height : paneHeightFor(yard, slot)+(captionFits(paneHeightFor(yard, slot), ticketPaneRoom(room)) ? captionLimits.height : 0)
   if (!yard.tickets?.isOn) {
     // The next on frame starts a fresh board instead of replaying the cars from before the switch.
@@ -877,7 +889,7 @@ export function ticketsPaneFor(yard: Yard, slot: number, now?: number, selected?
     [id, rider?.actor.id, rider?.actor.name, rider?.actor.status, rider?.actor.doing?.tool, rider?.actor.uses, rider?.actor.look, rider?.actor.move, rider?.actor.moveSince, waiting.length, omitted, replay, rider?.actor.codexPose]),
     [...current.values()].map(t => [t.id,t.waitsOn,t.given,t.held,t.workers?.lead?.id,t.workers?.lead?.name,t.workers?.lead?.role]),
     yard.decisions, (yard.roster ?? yard.tickets)?.orchestrator?.session, welcomeFor(yard)])
-  const layoutKey = JSON.stringify([slot,room,folded,fixedBoard,projection])
+  const layoutKey = JSON.stringify([slot,room,folded,onlySmall,fixedBoard,projection])
   const ticketSelection = JSON.stringify([selected,held,sheet,card])
   const moveKey = reissue ? layoutKey : JSON.stringify([layoutKey,ticketSelection])
   const key=JSON.stringify([layoutKey,ticketSelection,caption,flightKey])

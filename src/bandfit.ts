@@ -135,18 +135,19 @@ export function bandStatusRow(caption: ReturnType<typeof captionFor>, width: num
  * added (`slack`: the wide words of row C came to 7.0) and 12 px are kept spare. A button is its label and a pill (Yes 45 px, No 40 px measured). Losing a
  * few letters does not matter; a cut button does.
  */
-export const bandText = { size: 15.75, weight: 400, slack: 0.03, buttonPad: 23, spare: 12, minQuestionColumns: 16 } as const
+export const bandText = { size: 15.75, weight: 400, slack: 0.03, buttonPad: 23, spare: 12, /** T565: the characters of a question that get their room before any answer. */ minQuestion: 24 } as const
 export const textPx = (text: string): number => textAdvance(text, 'words', bandText.weight, bandText.size) * (1 + bandText.slack)
 export const buttonPx = (label: string): number => textPx(label) + bandText.buttonPad
 
-/** The words, cut to end in "…" when they need more than `room` px. */
-export function fitWords(text: string, room: number): string {
+/** The words, cut at a word to end in "…" when they need more than `room` px. A word that would leave half the room empty is cut by its letters unless `atWord`, never by its last one alone (T566). */
+export function fitWords(text: string, room: number, atWord = false): string {
   if (textPx(text) <= room) return text
-  for (let keep = text.length - 1; keep > 0; keep -= 1) {
-    const cut = `${text.slice(0, keep).trimEnd()}…`
-    if (textPx(cut) <= room) return cut
-  }
-  return '…'
+  const cutAt = (end: number) => `${text.slice(0, end).replace(/[\s·,;:]+$/, '')}${ellipsis}`
+  const fits = (end: number) => textPx(cutAt(end)) <= room
+  const word = [...text.matchAll(/\s+/g)].map(space => space.index).filter(end => end > 0).findLast(fits)
+  if (word !== undefined && (atWord || textPx(cutAt(word)) >= room / 2)) return cutAt(word)
+  for (let end = text.length - 2; end > 0; end -= 1) if (fits(end)) return cutAt(end)
+  return ellipsis
 }
 
 export type FittedButtons = { buttons: { label: string; choice: string }[]; more: number; moreText: string | undefined }
@@ -155,10 +156,10 @@ export type FittedButtons = { buttons: { label: string; choice: string }[]; more
  * T43: the answers of one row, made to fit `room` px (each button costs its width and one gap). The desktop never shrinks or wraps a Button, so the mod does:
  * 1. full labels, if they fit;
  * 2. each label cut to its lead token (`shortLabel`); two that come out the same ("A, with D's ends", "A · Boxcar") both keep their full label, so they stay apart;
- * 3. still too wide: the primary (first) and as many more as fit, then "+N in its chat". The press always sends `choice`, the full original.
- * `room` is what the row has for buttons alone. When answers take priority, the overflow hint uses only space left by the buttons.
+ * 3. still too wide: the primary (first) and as many more as fit, then "+N" (bandRowFit words it longer where it can). The press always sends `choice`, the full original.
+ * `room` is what the row has for buttons alone. With `keepLong` an answer after the first leaves room for the long count, for the question's words.
  */
-export function fitButtons(options: readonly string[], room: number, gap: number, prioritizeAnswers = false): FittedButtons {
+export function fitButtons(options: readonly string[], room: number, gap: number, keepLong = false): FittedButtons {
   const cost = (labels: readonly string[]) => labels.reduce((sum, one) => sum + buttonPx(one) + gap, 0)
   const all = (labels: readonly string[]): FittedButtons => ({ buttons: labels.map((label, i) => ({ label, choice: options[i]! })), more: 0, moreText: undefined })
   if (cost(options) <= room) return all(options)
@@ -168,14 +169,9 @@ export function fitButtons(options: readonly string[], room: number, gap: number
   if (cost(labels) <= room) return all(labels)
   // Fewest dropped first.
   for (let keep = labels.length - 1; keep >= 0; keep -= 1) {
-    const kept = labels.slice(0, keep)
-    const moreText = ticketBand.moreInChat(labels.length - keep)
-    const used = cost(kept)
-    const showMore = used + textPx(moreText) + gap <= room
-    if (showMore || (prioritizeAnswers && used <= room) || keep === 0) {
-      return { buttons: kept.map((label, i) => ({ label, choice: options[i]! })), more: labels.length - keep,
-        moreText: showMore || !prioritizeAnswers ? moreText : undefined }
-    }
+    const kept = labels.slice(0, keep), more = labels.length - keep
+    const moreText = ticketBand.moreAnswers(more)
+    if (cost(kept) + textPx(keepLong && keep > 1 ? ticketBand.moreInChat(more) : moreText) + gap <= room || keep === 0) return { buttons: kept.map((label, i) => ({ label, choice: options[i]! })), more, moreText }
   }
   return all(labels)
 }
@@ -197,7 +193,6 @@ const isWaitingRow = (row: BandRow) => row.inChat === true || row.options.length
 
 export function bandRowFit(row: BandRow, room: number, gap: number, narrow: boolean, holding?: string,
   context?: { yard: Yard; full: boolean }) {
-  const space = room - bandText.spare
   const waiting = isWaitingRow(row)
   const decision = waiting ? context?.yard.decisions.find(d => d.id === row.decision) : undefined
   const chat = context && decision ? bandChat(context.yard, decision) : undefined
@@ -205,43 +200,66 @@ export function bandRowFit(row: BandRow, room: number, gap: number, narrow: bool
   const opensOnly = row.inChat || decision?.openOnly
     || (startCard && row.options.length === 1 && row.options[0] === ticketBand.startOpen)
   const open = { buttons: [{ label: ticketBand.startOpen, choice: undefined }], more: 0, moreText: undefined }
-  const empty = { buttons: [], more: 0, moreText: undefined }
-  const fitAt = (available: number) => {
+  const empty: FittedButtons = { buttons: [], more: 0, moreText: undefined }
+  // T566: an old row has "Clear" at every width, whatever else gives way: a question that cannot be cleared here is the fault it is there for.
+  const clear = row.old === true && waiting && holding === undefined
+  // Where no answer fits: "Open it", or beside "Clear" their count.
+  const lone = !clear ? open : opensOnly ? empty : { ...empty, more: row.options.length, moreText: ticketBand.moreAnswers(row.options.length) }
+  const openCost = buttonPx(ticketBand.startOpen) + gap
+  const title = row.shorter?.at(-1) ?? row.question
+  // T565: the question's own room is its first 24 characters after the ticket's number, then with the number inside the 24, then a word less at a time.
+  const start = row.shorter ? Math.max(0, title.indexOf(row.title)) : 0
+  const wordEnds = [...title.matchAll(/\s+/g)].map(space => space.index).filter(end => end > start && end < bandText.minQuestion).reverse()
+  const kept = [...[start + bandText.minQuestion, bandText.minQuestion].map(end => title.slice(0, end)), ...wordEnds.map(end => title.slice(0, end) + ellipsis)].map(textPx)
+  const fitAt = (available: number, none: typeof open | typeof empty = lone, wanted = 1) => {
     if (!waiting || holding !== undefined) return empty
-    if (opensOnly) return open
-    const comfortable = fitButtons(row.options, available - (narrow ? 0 : bandText.minQuestionColumns * gap), gap, narrow)
-    if (!comfortable.more) return comfortable
-    const squeezed = narrow ? comfortable : fitButtons(row.options, available - textPx(ellipsis), gap, true)
-    return squeezed.buttons.length ? squeezed : open
+    if (opensOnly) return none
+    // That room comes first. The question gives way below it only where not one answer and the count of the rest fit beside it: none folds unsaid.
+    // At the last a lone answer has the room "Open it" would take; beside "Clear" the count takes less, and a word of the question stays.
+    // In the narrow band the answers have a line of their own.
+    for (const px of narrow ? [available] : [...kept.map(px => available - px), ...(none === open ? [Math.min(available, openCost)] : [])]) {
+      const beside = fitButtons(row.options, px, gap, !narrow && !clear)
+      if (beside.buttons.length >= wanted) return beside
+    }
+    return none
   }
+  // The narrow band's line of buttons has no words to spare for: it runs to the borders of the band and its picture, and no gap follows its last button.
+  const space = room - (narrow ? 4 * bandCard.borderPx - gap : bandText.spare) - (clear ? buttonPx(ticketBand.clearIt) + gap : 0)
   let fit = fitAt(space)
-  const answers = fit.buttons.length
-  const keeps = (other: typeof fit) => other.buttons[0]?.choice !== undefined && other.buttons.length === answers
-  // T462: the mock-up link's room comes out of the question's words, never out of the answers.
+  const costOf = (one: typeof fit) => one.buttons.reduce((n,b) => n + buttonPx(b.label) + gap, 0) + (one.moreText ? textPx(one.moreText) + gap : 0)
+  // T462: the mock-up link's room comes out of the question's words, never out of the answers: the words give way until as many answers stand beside it, or more.
   let link: string | undefined
   let linkCost = 0
   if (row.link !== undefined && !narrow) {
     const cost = textPx(askLink(row.asks, 'band')) + gap
-    const withMockup = fitAt(space - cost)
-    if (keeps(withMockup)) {
+    const withMockup = fitAt(space - cost, empty, Math.max(1, fit.buttons.length))
+    if (withMockup.buttons[0]?.choice !== undefined && withMockup.buttons.length >= fit.buttons.length) {
       fit = withMockup
       link = row.link
       linkCost = cost
     }
   }
+  // The count says where the rest are only while the question still shows whole.
+  if (fit.moreText !== undefined) {
+    const long = { ...fit, moreText: ticketBand.moreInChat(fit.more) }, left = space - linkCost - costOf(long)
+    if (narrow ? left >= 0 && textPx(title) <= room - bandText.spare : textPx(title) <= left) fit = long
+  }
   let chatLink: BandChat | undefined
-  const openCost = buttonPx(ticketBand.startOpen) + gap
   const undoCost = buttonPx(ticketBand.undo) + gap
-  if (context?.full && chat?.session !== undefined && (holding !== undefined || (!opensOnly && !startCard))) {
-    const withLink = fitAt(space - linkCost - openCost)
-    if (holding === undefined ? keeps(withLink) : openCost + undoCost <= space) {
-      fit = withLink
+  if (context?.full && row.old !== true && chat?.session !== undefined && (holding !== undefined || (!opensOnly && !startCard))) {
+    const withLink = fitAt(space - linkCost - openCost, empty)
+    // T565: nor does it take a question's own room, or cut one that is whole without it.
+    const wordsPx = space - linkCost - costOf(fit)
+    const cuts = textPx(title) > wordsPx - openCost && (textPx(title) <= wordsPx || kept[0]! > wordsPx - openCost)
+    if (holding === undefined ? withLink.buttons[0]?.choice !== undefined && withLink.buttons.length === fit.buttons.length && !cuts : openCost + undoCost <= space) {
+      fit = { ...withLink, moreText: fit.moreText }
       chatLink = chat
     }
   }
-  const cost = holding !== undefined ? undoCost : fit.buttons.reduce((n,b) => n + buttonPx(b.label) + gap, 0)
-    + (fit.moreText ? textPx(fit.moreText) + gap : 0)
-  return { ...fit, chat, chatLink, link, line: fitWords(holding ?? row.question, space - (narrow ? 0 : cost) - linkCost - (chatLink ? openCost : 0)) }
+  const cost = holding !== undefined ? undoCost : costOf(fit)
+  const wordsPx = (narrow ? room - bandText.spare : space - cost) - linkCost - (chatLink ? openCost : 0)
+  const forms = holding !== undefined ? [holding] : [row.question, ...(row.shorter ?? [])]
+  return { ...fit, chat, chatLink, link, clear, line: forms.find(one => textPx(one) <= wordsPx) ?? fitWords(forms.at(-1)!, wordsPx, !narrow && wordsPx < kept[1]!) }
 }
 
 /** Keep the ordinary row. Give the guide's title priority over its optional chat link and trailing attribution. */
@@ -272,9 +290,9 @@ export function compactWaitInk(yard: Yard) {
 type BandDecoration = { tone: ReturnType<typeof compactWaitTone>; pose: BandCritter | undefined }
 type BandReading = { shown: BandDecoration; pending?: { until: number } }
 
-/** The band without its clock text: a row's question carries the wait's ticking age ("2m"), which is no change of reading. */
+/** The band without its clock text: an old row carries the wait's ticking age ("2 d"), which is no change of reading. */
 function readingOf(band: Band): Band {
-  const still = (row: BandRow): BandRow => ({...row, question: ''})
+  const still = (row: BandRow): BandRow => ({...row, question: '', shorter: undefined, old: undefined})
   if (band.kind === 'off') return band
   return band.kind === 'busy' ? {...band, rows: band.rows.map(still)} : band
 }

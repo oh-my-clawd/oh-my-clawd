@@ -8,15 +8,16 @@
 
 import { TICKET_STAGES, type PausedStage, type SendVia, type Ticket, type TicketBy, type TicketEvent, type TicketStage, type Tickets, type TicketTarget } from '../types/tickets.ts'
 import type { Decision, Work, Yard, YardSetup } from '../types/yard.ts'
-import { ancestorsOf, trunksOf, type Cache, type GitRead } from './git/read.ts'
+import { ancestorsOf, followedTrunk, trunksOf, type Cache, type GitRead } from './git/read.ts'
 import { linesOf } from './git/parse.ts'
-import { tryGit, type Git } from './git/run.ts'
+import { tryGit, type Git, type ReadFile } from './git/run.ts'
 import type { TaggedTips, TicketHistory } from './git/ticket-history.ts'
-import { allowsTicketApproval, askedByActor, canAnswer, chatLabel, CONFIRM_IN_CHAT, foldWaits, opensCard, pauseState, shortName, ticketApprovalQuestion, waitsStopAt, type By, type DecisionEvent } from './decisions.ts'
+import { allowsTicketApproval, askedByActor, canAnswer, chatLabel, CONFIRM_IN_CHAT, foldWaits, goesAhead, isOldQuestion, opensCard, pauseState, shortName, ticketApprovalQuestion, waitsStopAt, type By, type DecisionEvent } from './decisions.ts'
 import { BAND_ROWS, clip, age, ageAgo, guidedWords, millisecondsPerSecond, noDrift, thresholds, ticketBand, ticketEmpty, ticketIdOf, ticketList, ticketNameLimit, ticketSaid, ticketSweep, ticketTab, ticketTold, ticketTool, ticketToolV2, ticketTyped, ticketWaits, words } from './words.ts'
 import { orchestratorEvent } from './roster.ts'
 import { isQuietPress, nextQuietTicket, quietSpell } from './quiet.ts'
 import { orderedOpenWaits } from './signals.ts'
+import { isModRepo } from './snaps.ts'
 import { isDesktopId } from './session-ids.ts'
 
 export { logName as ticketLogName } from './decisions.ts'
@@ -138,7 +139,7 @@ export type BranchFact = { state: 'open' | 'fresh' | 'merged' | 'gone' | 'unknow
 export type BranchReader = (branch: string, linkedSha?: string, wasAhead?: boolean, start?: LinkFact['start']) => BranchFact
 
 /** Branch facts from one git read: open branches are in `read.branches`; a ref with no commits ahead is merged. */
-export function branchFacts(read: GitRead): BranchReader {
+export function branchFacts(read: GitRead, unstarted?: ReadonlySet<string>): BranchReader {
   return (branch, linkedSha, wasAhead, start) => {
     const open = read.branches.find(one => one.name === branch)
     if (open !== undefined && open.ahead > 0) return { state: 'open', ...(open.isOnUat === true ? { isOnUat: true } : {}), at: open.at, sha: open.sha, ...(open.files?.length === 0 ? { isEmpty: true } : {}) }
@@ -147,10 +148,33 @@ export function branchFacts(read: GitRead): BranchReader {
     // Linked with nothing ahead and no commits since: not started. One that had commits ahead and has none now is merged
     // (T4's fault). A line from before `wasAhead` was recorded reads as merged: backfilled links named work already done.
     const seenMerged = start === 'own' || start === undefined && read.unreleased?.some(tip => tip.name === branch && tip.sha === row.sha && tip.wasOpen)
-    if (linkedSha !== undefined && row.sha === linkedSha && wasAhead === false && !seenMerged) return { state: 'fresh', sha: row.sha }
+    if (linkedSha !== undefined && wasAhead === false && !seenMerged && (row.sha === linkedSha || unstarted?.has(startKey(branch, linkedSha, row.sha, start)))) return { state: 'fresh', sha: row.sha }
     // git-2: a squash or rebase merge is released by the trunk commit that holds it, never by the branch's own tip.
     return { state: 'merged', at: row.at, sha: read.landed?.get(row.sha) ?? row.sha }
   }
+}
+
+const startKey = (branch: string, linkedSha: string, tip: string, start: LinkFact['start']): string => `${branch}:${linkedSha}:${tip}:${start}`
+
+/**
+ * git-3: the linked branches that were only brought up to date with the trunk since, for `branchFacts`. Any sign of work of
+ * their own (a tip seen, a merge that names the branch, another commit on its remote) keeps them merged.
+ */
+export async function unstartedLinks(readFile: ReadFile, cache: Cache, read: GitRead, links: readonly LinkFact[], history?: TicketHistory): Promise<ReadonlySet<string>> {
+  const heads = new Map(read.refs.flatMap(row => row.kind === 'head' ? [[row.name, row.sha] as const] : []))
+  const fact = branchFacts(read)
+  const doubts = links.flatMap(link => {
+    const { branch, sha: from, wasAhead, start } = link, tip = heads.get(branch)
+    return branch === read.trunk || from === undefined || tip === undefined || tip === from || wasAhead !== false || link.tip !== undefined || read.landed?.has(tip) ||
+      fact(branch, from, wasAhead, start).state !== 'merged' ||
+      history?.merges?.get(branch)?.some(one => one.at + millisecondsPerSecond > link.from) ? [] : [{ branch, from, tip, start, isTaken: start === 'taken' }]
+  })
+  const followed = await followedTrunk(readFile, cache, read, doubts)
+  return new Set(doubts.flatMap(({ branch, from, tip, start }, i) => {
+    const stood = followed[i]
+    return !stood || read.refs.some(row => row.kind === 'remote' && row.name.replace(/^[^/]+\//, '') === branch && row.sha !== from && !stood.includes(row.sha))
+      ? [] : [startKey(branch, from, tip, start)]
+  }))
 }
 
 // ---- The branch tips the log keeps (T555) --------------------------------------
@@ -522,7 +546,8 @@ export function ticketsOf(input: TicketInputs): Tickets {
       }
     }
     // An answer already given to a decision that is unsettled until git catches up: calm progress, never sent twice.
-    const answeredOne = input.decisions.find(one => one.answer !== undefined && one.settledAt === undefined && one.answer.is !== 'later' && one.answer.is !== 'no' && one.answer.is !== 'deny' && decisionForTicket(one, ticket.id, work))
+    const answeredOne = input.decisions.find(one => one.answer !== undefined && one.settledAt === undefined && one.answer.is !== 'later' && one.answer.is !== 'no' && one.answer.is !== 'deny' &&
+      (one.asks !== 'merge' && one.asks !== 'release' || waitsInChat(one)) && decisionForTicket(one, ticket.id, work))
     if (answeredOne?.answer !== undefined && ticket.state === 'open') ticket.given = { decision: answeredOne.id, choice: answeredOne.choice ?? answeredOne.answer.is }
     const held = [...sentLast.values()].filter(one => one.id === ticket.id && !one.isDelivered)
     const last = held.sort((a, b) => b.at - a.at)[0]
@@ -740,6 +765,10 @@ export function orchestrate(by: TicketBy, now: number, role?: YardSetup['role'])
   return orchestratorEvent(by, role ? { ...by, name: role } : by, now)
 }
 
+/** The ticket tool's description; this repository's own release routine is told only in this repository (by its plugin.json). */
+export const ticketToolDescription = (pluginJson: string | undefined): string =>
+  `${ticketToolV2.description} ${ticketSweep.description(isModRepo(pluginJson))}`
+
 /** The ticket tool's call: checked, then the lines it adds. A refusal adds none and says why in plain words. */
 export function ticketAction(input: unknown, ctx: ToolContext): ToolDone {
   const raw = (input ?? {}) as Record<string, unknown>
@@ -855,7 +884,7 @@ export function optionFor(options: readonly string[], said: string): string | nu
   if (word === '') return undefined
   const exact = options.find(one => one.toLowerCase() === word)
   if (exact !== undefined) return exact
-  const starts = options.filter(one => one.toLowerCase().split(/[\s·:.\-–—]+/)[0] === word)
+  const starts = options.filter(one => one.toLowerCase().split(/[\s·:.,\-–—]+/)[0] === word)
   return starts.length > 1 ? null : starts[0]
 }
 
@@ -880,7 +909,10 @@ export function planAnswer(verb: 'go' | 'later' | 'no', ticket: Ticket, arg?: st
   if (verb === 'later' || verb === 'no') {
     const word = verb === 'later' ? 'Later' : 'No'
     const found = optionFor(options, word)
-    return found === null ? which : { kind: 'decision', decision: waits.decision, choice: found ?? word }
+    if (found === null) return which
+    // A question with no listed answers takes the typed word as it is.
+    if (found === undefined && options.length > 0) return { kind: 'refuse', said: ticketTyped.noSuchAnswer(ticket.id, word, options) }
+    return { kind: 'decision', decision: waits.decision, choice: found ?? word }
   }
   if (arg !== undefined && arg.trim() !== '') {
     const found = optionFor(options, arg)
@@ -991,7 +1023,7 @@ export function listText(tickets: Tickets | undefined, now: number, strays: read
 export { BAND_ROWS }
 
 /** One waiting decision as the band lists it: the question, what each answer sets off, and the answers as buttons. Band D, step 2: `askedBy` and `askedByName` are the asker (an actor id), `isBlocking` is true when its question holds a stopped chat, `since` is when it was asked. */
-export type BandRow = { decision: string; setup?: true; ticket?: string; title: string; question: string; options: string[]; inChat?: true; askedBy?: string; askedByName?: string; isBlocking?: true; /** Git raises it (a merge or a release): no chat filed it. */ isGit?: true; since: number; /** T462: the ask's https link (the mock-up). */ link?: string; /** T477: the ask's kind, which names its link. */ asks?: string }
+export type BandRow = { decision: string; setup?: true; ticket?: string; title: string; question: string; /** T566: the same words without what a tight row gives up first, longest first; the last is the ticket and its title. */ shorter?: string[]; options: string[]; inChat?: true; askedBy?: string; askedByName?: string; isBlocking?: true; /** Git raises it (a merge or a release): no chat filed it. */ isGit?: true; since: number; /** T462: the ask's https link (the mock-up). */ link?: string; /** T477: the ask's kind, which names its link. */ asks?: string; /** T566: it may be answered already: muted, its age in front, "Clear" in place of "Open it". */ old?: true }
 
 export type Band =
   | { kind: 'off' }
@@ -1029,7 +1061,7 @@ export const isClosedAsk = (yard: Yard, id: string): boolean => isQuietPress(id)
 
 /** A merge or a release the person has pressed Go on: it is not run from here and it waits only on git (the merge, the deploy). Calm progress, never a wait. */
 export const waitsInChat = (one: Decision): boolean =>
-  (one.asks === 'merge' || one.asks === 'release') && one.answer !== undefined && one.answer.is !== 'later' && one.answer.is !== 'no' && one.settledAt === undefined
+  (one.asks === 'merge' || one.asks === 'release') && one.answer !== undefined && one.answer.is !== 'later' && one.answer.is !== 'no' && one.settledAt === undefined && goesAhead(one)
 
 /**
  * An open wait the band cannot give buttons: a permission prompt or the engine's own question, from any chat (a scheduled run too), answered where it was asked.
@@ -1101,6 +1133,19 @@ export function goProgress(yard: Yard, deliveredFirst = false): string {
   return [...first, recorded && ticketBand.goRecorded(recorded)].filter(Boolean).join(words.separator)
 }
 
+/** T566: only a question that may be answered already shows its age. */
+function rowWords(yard: Yard, one: Decision): Pick<BandRow, 'question' | 'shorter' | 'old'> {
+  if (one.asks === 'start') return { question: ticketBand.startQuestion(one.title, one.askedByName) }
+  const alone = ticketBand.question(one.ticket, one.title, undefined)
+  if (waitsUnpressable(one)) return { question: ticketBand.waitQuestion(one.ticket, one.title, one.askedByName), shorter: [alone] }
+  const fresh = ticketBand.question(one.ticket, one.title, one.askedByName)
+  if (!isOldQuestion(yard, one)) return { question: fresh, shorter: [alone] }
+  const ago = ticketBand.oldAge(Math.max(0, yard.at - one.since))
+  // The age goes before the chat's name, and comes back where the name's room holds it.
+  return { question: ticketBand.question(one.ticket, one.title, one.askedByName, ago),
+    shorter: [fresh, ticketBand.question(one.ticket, one.title, undefined, ago), alone], old: true }
+}
+
 /** One quiet line, or a count, the questions that fit, and the count of any left over. */
 export function bandOf(yard: Yard, limit = BAND_ROWS, progress: 'append' | 'first' | 'hidden' = 'append', hasPressFeedback = false): Band {
   const tickets = yard.tickets?.isOn ? yard.tickets : undefined
@@ -1129,7 +1174,7 @@ export function bandOf(yard: Yard, limit = BAND_ROWS, progress: 'append' | 'firs
       decision: one.id,
       ...(one.ticket === undefined ? {} : { ticket: one.ticket }),
       title: one.title,
-      question: waitsUnpressable(one) ? ticketBand.waitQuestion(one.ticket, one.title, one.askedByName, age(Math.max(0, yard.at - one.since), 'short')) : one.asks === 'start' ? ticketBand.startQuestion(one.title, one.askedByName, age(Math.max(0, yard.at - one.since), 'short')) : ticketBand.question(one.ticket, one.title, one.askedByName, age(Math.max(0, yard.at - one.since), 'short')),
+      ...rowWords(yard, one),
       options: one.openOnly ? [ticketBand.startOpen] : hasNoButtons(one) ? [] : one.options ?? [],
       ...(hasNoButtons(one) ? { inChat: true as const } : {}),
       ...(one.setup ? { setup: true as const } : one.askedBy === undefined ? {} : { askedBy: one.askedBy }),

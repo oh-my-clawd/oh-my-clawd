@@ -9,6 +9,7 @@ export const thresholds = {
   minuteMs: 60_000, hourMs: 3_600_000, dayMs: 86_400_000, // LAYOUT.md §12: age boundaries, 1 minute, 60 minutes, 24 hours.
   tapMinutes: 5, // Drawn poses: a stopped critter waves, then from here taps its foot (docs/design/review/poses).
   quietMinutes: 5,
+  oldQuestionHours: 24, // T566: a question that has waited this long may be answered already.
   // Former asking escalation, superseded by the single T210 loop.
   askSnappyMinutes: 10,
   grumbleMinutes: 30, // DESIGN.md §5: stopped critters (c-applead on the board).
@@ -52,10 +53,15 @@ export const ticketIdsInRelease = (subject: string): Set<string> => new Set(Arra
 const ticketBranchId = /(?:^|[/-])(t[0-9]+[a-z]?)(?![0-9a-z])/gi
 export const ticketIdsInBranch = (branch: string): string[] => Array.from(branch.matchAll(ticketBranchId), match => ticketIdOf(match[1]) ?? match[1]!)
 export const ticketReleaseSubject = /^release\s+v?\d+(?:\.\d+)+\b/i
-export const ticketRevertSubject = /^Revert "(.+)"$/
+/** Git titles the revert of a revert `Reapply "..."`. */
+export const ticketRevertSubject = /^(Revert|Reapply) "(.+)"$/
+/** The moves git's own record of a branch gives to new commits, not to taking in another branch's. */
+export const reflogOwnWork = /^(?:commit|cherry-pick|revert|am)\b/
+/** What git's own record of the trunk says where it only moved up to a branch, which so stood there first. */
+export const reflogMovedUpTo = (branch: string): string => `merge ${branch}: Fast-forward`
 export const ticketRevertTarget = /^This reverts commit ([0-9a-f]{40,64})[.,]/m
 // Git searches whole messages. The subject parser decides which hits count.
-export const ticketHistoryGrep = '^(Merge )?T[0-9]+[a-z]?[:, +-]|^[Rr]elease[[:space:]]+[vV]?[0-9]+\\.[0-9]+|^Revert "|^Merge (branch(es)?|pull request) '
+export const ticketHistoryGrep = '^(Merge )?T[0-9]+[a-z]?[:, +-]|^[Rr]elease[[:space:]]+[vV]?[0-9]+\\.[0-9]+|^(Revert|Reapply) "|^Merge (branch(es)?|pull request) '
 export const ticketVersionTag = /^v?\d+(?:\.\d+)+(?:\+[\w.-]+)?$/i
 // A configured prefix also allows custom tag names. Exclude only version-shaped prereleases.
 export const isReleaseTag = (name: string, prefix?: string): boolean => prefix === undefined
@@ -226,13 +232,13 @@ export const partyWords = {
 /** `/clawd help`, and the reply to a word /clawd does not know. */
 export const helpWords = {
   command: 'help',
-  said: [
+  said: (snaps: boolean): string => [
     '/clawd commands:',
     '/clawd  open the pane',
     '/clawd tickets [on|off]  list the tickets, or switch them on or off',
     '/clawd go|later|no <ticket>  answer a waiting decision',
     '/clawd party  play a made-up repository (again to stop)',
-    '/clawd snap [remark]  save a snap of the pane',
+    ...(snaps ? ['/clawd snap [remark]  save a snap of the pane'] : []),
     '/clawd replay  replay recent work',
     '/clawd feedback  links to report a problem or an idea',
   ].join('\n'),
@@ -324,7 +330,7 @@ export const replayLayout = {
     arrival: [-10.809164, 132.600001, 253.9, 234.5],
     commit: [88, 106.3, 333.85, 203],
     merge: [88, 106.3, 496, 206.5],
-    release: [384.000205, 126.5, 588.25, 180.5],
+    release: [366.000205, 126.5, 588.25, 180.5],
     helperIn: [175.4, 42.00002, 208, 73],
     helperOut: [116, 26.5, 210, 93],
     signalIn: [218.79, 99.3, 229.79, 120.3],
@@ -1541,24 +1547,36 @@ export const ticketBand = {
   more: (count: number) => `+${count} more waiting`,
   /** T43: answers that did not fit the band as buttons; they are given in the asker's chat. */
   moreInChat: (count: number) => `+${count} in its chat`,
+  /** T566: the same count where the long form would cut the question. */
+  moreAnswers: (count: number) => `+${count}`,
   /** A Go that is already sent and waits only on git: calm progress, not a wait. */
   goSent: (count: number) => `${count === 1 ? '' : `${count} `}Go delivered · waiting for the merge`,
   goQueued: (count: number) => `${count === 1 ? '' : `${count} `}Go queued`,
   goRecorded: (count: number) => `${count === 1 ? '' : `${count} `}Go recorded`,
-  question: (ticket: string | undefined, title: string, who: string | undefined, ago: string) => `${ticket === undefined ? '' : `${ticket} · `}${title}${who === undefined ? '' : ` · ${chatName(who)}`}, ${ago}`,
+  /** T566: the short age, its days shorter still ("2 d"): it stands before the question. */
+  oldAge: (ms: number) => age(ms, 'short').replace(/ days?$/, ' d'),
+  /** T566: `ago` only where the question may be answered already; it then leads the row. */
+  question: (ticket: string | undefined, title: string, who: string | undefined, ago?: string) => `${ago === undefined ? '' : `${ago} · `}${ticket === undefined ? '' : `${ticket} · `}${title}${who === undefined ? '' : ` · ${chatName(who)}`}`,
   /** A start card is up in a chat and waits for the person's click (0.9.11): the row names the chat, the one button says "Open it". */
-  startQuestion: (title: string, who: string | undefined, ago: string) => `Start card waits in ${who === undefined ? 'its chat' : chatName(who)} · ${title}, ${ago}`,
+  startQuestion: (title: string, who: string | undefined) => `Start card waits in ${who === undefined ? 'its chat' : chatName(who)} · ${title}`,
   /** A wait with no buttons (a permission prompt, the engine's own question) from any chat, a scheduled run too: the row says where it waits. */
-  waitQuestion: (ticket: string | undefined, title: string, who: string | undefined, ago: string) => `${ticket === undefined ? '' : `${ticket} · `}${title} · waits in ${who === undefined ? 'its chat' : chatName(who)}, ${ago}`,
+  waitQuestion: (ticket: string | undefined, title: string, who: string | undefined) => `${ticket === undefined ? '' : `${ticket} · `}${title} · waits in ${who === undefined ? 'its chat' : chatName(who)}`,
   /** A press on a decision that is already answered is refused with this short line. */
   alreadyGiven: (choice: string) => `Already answered: ${choice} given \u00b7 waiting for the merge`,
   startOpen: 'Open it',
   /** The mod cannot bring another chat into view, so pressing "Open it" says where the card is; nothing is sent and the row stays. */
   startIsIn: (who: string | undefined) => `It's in ${who === undefined ? 'its chat' : chatName(who)}: click the card there`,
-  holding: (choice: string, to: string, seconds: number) => `Sending ${choice} to ${chatName(to)} in ${seconds} s`,
+  // T566: the seconds come first, so a cut never takes them.
+  holding: (choice: string, to: string, seconds: number) => `Sending ${choice} in ${seconds} s · ${chatName(to)}`,
   /** A production press: what it sends is "ask the person in your own chat", not a yes. */
-  holdingProduction: (to: string, seconds: number) => `Telling ${chatName(to)} to ask you in its chat, in ${seconds} s`,
+  holdingProduction: (to: string, seconds: number) => `In ${seconds} s: ${chatName(to)} asks you in its chat`,
+  /** T566: a held press's line up to its seconds: the part no cut may take. */
+  holdStart: (line: string) => /^.*?\bin \d+ s\b/i.exec(line)?.[0],
   undo: 'Undo',
+  /** T566: the person puts a question away without answering it, with the same hold and Undo. */
+  clearIt: 'Clear',
+  clearing: (seconds: number) => `Clearing in ${seconds} s`,
+  clearUndone: 'Undone: the question stays.',
   queued: (choice: string, to: string) => `Queued ${choice} for ${chatName(to)}`,
   sent: (choice: string, to: string) => `Delivered ${choice} to ${chatName(to)}`,
   /** An answer whose delivery stayed unclear after every retry. */
@@ -1898,7 +1916,12 @@ export const branchesInMerge = (subject: string): string[] => {
   return pulled !== undefined ? [pulled] : Array.from(mergeBranchSubject.exec(subject)?.[1]?.matchAll(/'([^']+)'/g) ?? [], match => match[1]!)
 }
 export const ticketSweep = {
-  description: 'Sweep lists dropped tickets, older Live tickets, stale ideas and tickets whose linked branch is gone without a merge, and local branches that hold nothing new (every commit or its work on the trunk, or only merges of it). It is read only. Before packing each release, the Director files one board ask listing the tickets and branches. Reuse id tidy and put the version from .claude-plugin/plugin.json in the title as a separate word. Use archive with an id and a reason for each ticket chosen by the person. Archive keeps the id and history in the log and refuses open tickets waiting on a decision. A branch is deleted only by a chat, after the person\'s yes.',
+  /** `isOwn` adds the release routine of this mod's own repository. */
+  description: (isOwn: boolean): string => [
+    'Sweep lists dropped tickets, older Live tickets, stale ideas and tickets whose linked branch is gone without a merge, and local branches that hold nothing new (every commit or its work on the trunk, or only merges of it). It is read only.',
+    ...(isOwn ? ['Before packing each release, the Director files one board ask listing the tickets and branches. Reuse id tidy and put the version from .claude-plugin/plugin.json in the title as a separate word.'] : []),
+    'Use archive with an id and a reason for each ticket chosen by the person. Archive keeps the id and history in the log and refuses open tickets waiting on a decision. A branch is deleted only by a chat, after the person\'s yes.',
+  ].join(' '),
   reasonLimit: 120,
   staleIdeaDays,
   branchesInMerge,
@@ -1939,7 +1962,16 @@ export const ticketApproval = {
   affirmative: /^(?:yes|go|proceed|ok(?:ay)?|approve[ds]?|build|start|ship|move (?:it )?forward)\b/i,
   refusal: /\b(?:no|not|never|later|don['’]?t|hold|wait|stop|deny|reject)\b/i,
 }
+/** T566: a note to a chat names this many of its questions: the oldest, and the newest because a typed message most likely answers one of those. */
+const asksNamed = { most: 6, newest: 2, titleChars: 100 }
+const namedAsks = (asks: readonly { id: string; title: string }[]): string => {
+  const { most, newest, titleChars } = asksNamed
+  const shown = asks.length <= most ? asks : [...asks.slice(0, most - newest), ...asks.slice(-newest)]
+  return shown.map(ask => `${ask.id} "${clip(ask.title, titleChars)}"`).join('; ') + (shown.length === asks.length ? '' : `; and ${asks.length - shown.length} more`)
+}
 const liveCardQuestion = (title: string, key: string) => `Confirm going live [${key}]: ${title.replace(/\?\s*$/, '')}?`
+/** T566: added while a release or go-live question is among them: only the card's click is its yes. */
+const liveQuestionNote = ' A release or go-live question needs a click on a Yes / No question card in this chat: a typed yes is not enough. Close that one only once the card is answered, the person refuses, or it is already live.'
 export const noDrift = {
   gitStages: 'git decides Building, Review and Live',
   alreadyDecided: (answer: string) => `Already decided: ${answer}`,
@@ -1965,7 +1997,13 @@ export const noDrift = {
   quiet: 'Close the wait in the shared log without starting a turn. True applies to every option, or list the quiet options.',
   askLink: 'An https link to what you ask about, such as the mock-up artifact or canvas item. Shown next to Details on the ticket.',
   quietNote: (title: string, answer: string) => `Oh My Clawd: ${title} ${answer}`,
-  openQuestionsNote: (asks: readonly { id: string; title: string }[]) => `Oh My Clawd: your questions to the person still open: ${asks.map(ask => `${ask.id} "${ask.title}"`).join('; ')}. If this message answers one, close only that one with the close tool (reason "answered in chat"); the others stay open.`,
+  openQuestionsNote: (asks: readonly { id: string; title: string }[], hasLive = false) => `Oh My Clawd: your questions to the person still open: ${namedAsks(asks)}. If this message answers one, close only that one with the close tool (reason "answered in chat"). Also close one that no longer needs the person, with the true reason, such as "merged", "withdrawn" or "superseded". Leave open every one they still have to answer, and any you are unsure of.${hasLive ? liveQuestionNote : ''}`,
+  liveQuestionNote,
+  /** T566: why a question the person cleared away is closed. */
+  clearedReason: 'cleared by the person',
+  cleared: 'Cleared: no answer was sent.',
+  answerComing: 'Your answer is already on its way',
+  clearedNote: (title: string) => `The person cleared your question "${title}" without answering. It is closed. That is not a yes and not a no: ask again only if you still need the answer.`,
   recorded: (choice: string) => `Recorded ${choice}`,
   queued: (choice: string) => `${choice} recorded for delivery`,
   waitAttribution: (id: string, message: string) => `${message} Decision ${id}.`,

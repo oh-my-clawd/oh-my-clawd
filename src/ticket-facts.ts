@@ -1,6 +1,6 @@
 import { textPx } from './bandfit.ts'
 import { colors, neonLaneColor } from './draw/looks.ts'
-import { ellipsis, ticketCard, ticketFacts, type ticketTab } from './words.ts'
+import { ellipsis, ticketBand, ticketCard, ticketFacts, type ticketTab } from './words.ts'
 
 export type TicketDetails = ReturnType<typeof ticketTab.selected>
 type FactsPart = { key: string; text: string; color: string; bold: boolean; gap: number; minChars?: number; prefix?: string; optional?: boolean }
@@ -75,19 +75,25 @@ function measuredPart(part: FactsPart, cell: number) {
   } }
 }
 
-/** Reserve space for the note while keeping the details at or above their minimum on a shared row. */
+/** T566: the columns a note never gives up: a held press's line keeps its seconds, any other line only its place. */
+export function noteFloor(note: string | undefined, cell: number): number {
+  const start = note && ticketBand.holdStart(note)
+  return start ? textColumns(start === note ? note : start + ellipsis, cell) : 1
+}
+
+/** Reserve space for the note while keeping the details at or above their minimum on a shared row. A sheet's details give way below it to a held press's seconds. */
 export function ticketFactsRoom(facts: TicketDetails | undefined, columns: number, cell: number, note?: string, card: CardFacts = false) {
   const minimum = facts === undefined ? 0 : factsParts(facts, card).reduce((sum, part) => {
     const { width, gap } = measuredPart(part, cell).minimum
     return sum + width + gap
   }, 0)
   const noteGap = facts && note ? ticketFacts.columnGap : 0
-  const noteColumns = note ? Math.max(1, Math.min(textColumns(note, cell), columns - minimum - noteGap)) : 0
+  const noteColumns = note ? Math.max(card ? 1 : Math.min(noteFloor(note, cell), columns), Math.min(textColumns(note, cell), columns - minimum - noteGap)) : 0
   const room = columns - noteColumns - noteGap
   return { fits: room >= minimum, columns: Math.max(0, room), noteColumns }
 }
 
-export function ticketFactsRuns(facts: TicketDetails, lane: number, columns: number, cell: number, card: CardFacts = false) {
+export function ticketFactsRuns(facts: TicketDetails, lane: number, columns: number, cell: number, card: CardFacts = false, isHeld = false) {
   const parts = factsParts(facts, card).map(part => {
     const measured = measuredPart(part, cell)
     return { ...measured, shown: measured.full }
@@ -101,6 +107,14 @@ export function ticketFactsRuns(facts: TicketDetails, lane: number, columns: num
     const { width, gap } = part.shown
     part.shown = part.fit(width - (used - columns))
     used -= width + gap - part.shown.width - part.shown.gap
+  }
+  // T566: beside a held press's seconds a sheet's title keeps one word, then none: the number still names the ticket.
+  const title = card || !isHeld ? undefined : parts.find(part => part.key === 'facts-title')
+  for (const text of title ? [title.text.split(/\s/)[0]! + ellipsis, ''] : []) {
+    if (used <= columns) break
+    used -= title!.shown.width + title!.shown.gap
+    title!.shown = { text, width: text ? textColumns(text, cell, title!.bold) : 0, gap: text ? title!.gap : 0 }
+    used += title!.shown.width + title!.shown.gap
   }
   if (card && parts.some(part => part.key === 'facts-unsure' && !part.shown.text)) {
     const label = parts.find(part => part.key === 'facts-unsure-lead')!

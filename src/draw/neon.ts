@@ -18,7 +18,7 @@ export type NeonCar = { id: string; title: string; stage: string; reserveSignal:
   race?: { scale: number; titleX: number; titleY?: number; doorWord?: string; tool?: { family: string; running: boolean } }
   leadMark?: FleetCar['leadMark']; lastSeen?: string; cardLabels?: boolean }
 /** Input consumed by the writer. Layout supplies measured geometry, including text advances. */
-export type TicketDrawing = Scene & { native: Scene; left: number; pitch: number; at?:number; folded?:boolean; side?:boolean; noFoot?:boolean; welcome?:TicketWelcomeLayout;
+export type TicketDrawing = Scene & { native: Scene; left: number; pitch: number; at?:number; folded?:boolean; noPill?:boolean; side?:boolean; noFoot?:boolean; welcome?:TicketWelcomeLayout;
   headers: TicketScene['headers'];
   legend?: {x:number; name:string; index:number}[]; columns?: {x:number; w:number}[]; clashes?: readonly {a:string;b:string}[]; lanes: {
   id: string; index: number; top: number; height: number; railOffset?: number; name: string; counts: number[];

@@ -9,9 +9,9 @@
 
 import type { Clash } from '../../types/yard.ts'
 import { TRACK_FILES, defaultSpecs, generatedOfAttributes, isGenerated, laneByName, parseTrackFile, pickLane, type TrackSpec } from '../tracks.ts'
-import { REF_FORMAT, foldPath, hashOf, isAgentBranch, linesOf, originUrl, parseAheadBehind, parseDirty, parseLeftRight, parseMergeTree, parseRefs, parseStatus, parseWorktrees, repoName, setsMergeDriver, type RefRow, type Status } from './parse.ts'
-import { isReleaseTag, readWords, worktreesNotRead } from '../words.ts'
-import { asks, gitFailure, inParallel, said, tryGit, type GitRun, type Io } from './run.ts'
+import { REF_FORMAT, foldPath, hashOf, isAgentBranch, linesOf, originUrl, parseAheadBehind, parseDirty, parseLeftRight, parseMergeTree, parseReflog, parseRefs, parseStatus, parseWorktrees, repoName, setsMergeDriver, type RefRow, type Status } from './parse.ts'
+import { isReleaseTag, readWords, reflogMovedUpTo, reflogOwnWork, worktreesNotRead } from '../words.ts'
+import { asks, gitFailure, inParallel, said, tryGit, type GitRun, type Io, type ReadFile } from './run.ts'
 import type { TicketHistoryCache } from './ticket-history.ts'
 
 /** How many git processes run at once. */
@@ -171,6 +171,8 @@ export type Cache = {
   landed: Map<string, string>
   /** Trunk and tip pairs of deleted branches already judged, with the landing commit found, if any. */
   judged: Map<string, string | undefined>
+  /** git-3: what `followedTrunk` found, by branch, linked commit, tip and whether another ticket had it first; null where the branch did more, or git kept no record. */
+  followed: Map<string, readonly string[] | null>
   /** Each trunk commit's tree. */
   trees: Map<string, Promise<string | undefined>>
   /** The landing commits last found on the trunk. */
@@ -182,7 +184,7 @@ export type Cache = {
   last?: { fingerprint: string; at: number; read: GitRead | ReadFailed }
 }
 
-export const newCache = (): Cache => ({ files: new Map(), merges: new Map(), dirt: new Map(), counts: new Map(), ancestors: new Map(), independent: new Map(), forkDates: new Map(), openTips: new Map(), releaseRefs: new Map(), landed: new Map(), judged: new Map(), trees: new Map() })
+export const newCache = (): Cache => ({ files: new Map(), merges: new Map(), dirt: new Map(), counts: new Map(), ancestors: new Map(), independent: new Map(), forkDates: new Map(), openTips: new Map(), releaseRefs: new Map(), landed: new Map(), judged: new Map(), followed: new Map(), trees: new Map() })
 
 export const slash = (path: string): string => path.replace(/\\/g, '/').replace(/\/+$/, '')
 const samePath = (a: string, b: string): boolean => foldPath(slash(a)) === foldPath(slash(b))
@@ -432,6 +434,32 @@ export async function landedTips(io: Pick<Io, 'git' | 'scratch'>, cwd: string, c
     const into = diff?.exitCode !== 0 ? undefined : await landedInto(io, cwd, cache, trunk, merged?.tree, nameList(diff.stdout))
     cache.judged.set(`${trunk}:${tip}`, into)
     if (into !== undefined) cache.landed.set(tip, into)
+  })
+}
+
+/**
+ * git-3: the trunk tips each branch moved through since it stood on `from`, where it did nothing but follow the trunk. A branch
+ * that only took main in looks just like one whose work was merged; git's own log of the ref tells them apart, without a git process.
+ * Its moves up to `from` count too, for a ticket filed after its work was merged, unless they were another ticket's (`isTaken`).
+ * shortcut: a reset to a trunk commit that never was its tip here, or a repository with no ref logs, proves nothing.
+ */
+export async function followedTrunk(readFile: ReadFile, cache: Cache, read: GitRead, asked: readonly { branch: string; from: string; tip: string; isTaken: boolean }[]): Promise<(readonly string[] | null)[]> {
+  const logOf = async (ref: string) => parseReflog(await readFile(`${read.common}/logs/${ref}`).catch(() => undefined) ?? '')
+  let trunkLog: ReturnType<typeof logOf> | undefined
+  return inParallel(asked, WIDTH, async ({ branch, from, tip, isTaken }) => {
+    const key = `${branch}:${from}:${tip}:${isTaken}`
+    const kept = cache.followed.get(key)
+    if (kept !== undefined) return kept
+    trunkLog ??= Promise.all([...new Set([`refs/heads/${read.trunk}`, read.trunkRef])].map(logOf)).then(logs => logs.flat())
+    const [moves, trunk] = await Promise.all([logOf(`refs/heads/${branch}`), trunkLog])
+    const start = moves.findIndex(move => move.to === from)
+    const since = start < 0 || moves.at(-1)?.to !== tip ? [] : moves.slice(start + 1)
+    // The trunk stood on the commit first: work merged by a fast-forward reached the branch first, if only within the same second.
+    const isFollowing = since.length > 0 && (isTaken ? since : moves).every(move => !reflogOwnWork.test(move.by) &&
+      (isTaken && move.to === from || trunk.some(one => one.to === move.to && one.at <= move.at && one.by !== reflogMovedUpTo(branch))))
+    const found = isFollowing ? since.map(move => move.to) : null
+    cache.followed.set(key, found)
+    return found
   })
 }
 
@@ -777,7 +805,8 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     if ((abOf(one.row.ref)?.ahead ?? 1) === 0) return
     const key = pairOf(one.row), base = abOf(one.row.ref)?.base ?? trunk.sha
     if (!cache.files.has(key)) {
-      const ran = await tryGit(io, ['diff', '--name-only', '-z', `${base}...${one.row.sha}`], cwd, { LC_ALL: 'C' })
+      // git-6: a renamed file counts under its old name too, which another branch may have edited.
+      const ran = await tryGit(io, ['diff', '--name-only', '--no-renames', '-z', `${base}...${one.row.sha}`], cwd, { LC_ALL: 'C' })
       if (ran?.exitCode === 0) cache.files.set(key, nameList(ran.stdout))
     }
     if (!cache.merges.has(key)) {
@@ -953,7 +982,7 @@ export async function readGit(host: Io, cwd: string, now: number, cache: Cache, 
     processes: count(),
   }
   // Answers are kept by commit ids; a long-lived chat drops them all now and then rather than grow without end.
-  for (const kept of [cache.files, cache.merges, cache.counts, cache.ancestors, cache.forkDates, cache.releaseRefs, cache.judged, cache.trees]) if (kept.size > 4000) kept.clear()
+  for (const kept of [cache.files, cache.merges, cache.counts, cache.ancestors, cache.forkDates, cache.releaseRefs, cache.judged, cache.followed, cache.trees]) if (kept.size > 4000) kept.clear()
   cache.last = { fingerprint: print.key, at: now, read }
   return read
 }

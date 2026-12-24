@@ -9,7 +9,7 @@ import { age, ageAgo, captionLimits, decisionCard, ellipsis, overflowCount, over
 import type { Box, Scene } from '../types/scene.ts'
 import type { Ticket, TicketWorkers } from '../types/tickets.ts'
 import type { Decision } from '../types/yard.ts'
-import { textColumns, ticketFactsRoom, ticketFactsRuns, type CardFacts, type TicketDetails as TicketFactsDetails } from './ticket-facts.ts'
+import { noteFloor, textColumns, ticketFactsRoom, ticketFactsRuns, type CardFacts, type TicketDetails as TicketFactsDetails } from './ticket-facts.ts'
 
 const C = ticketCard
 const halfStroke = ticketFacts.edgePx / 2
@@ -85,8 +85,8 @@ export function wrapTicketDetailLine(line: string, columns: number, cell: number
 
 /** `chat` (T492): a Crew list row's chat id, as `ticket` is a Tickets list row's ticket. */
 export type DetailRow = { key: string; text: string; tone?: 'muted' | 'footnote'; bold?: boolean; answer?: string; ticket?: string; chat?: string; ink?: string; more?: { next?: ListPage } }
-/** T558: a later page of a cut list: the ticket it starts at, and the row it was on in case that ticket leaves. */
-export type ListPage = { ticket?: string; at: number }
+/** T558: a later page of a cut list: the ticket or chat it starts at, and the row it was on in case that one leaves. */
+export type ListPage = { id?: string; at: number }
 
 /** The Details rows. `tall` (T469) gives every answer a line, with or without an outcome, and the pill row after them. */
 export function ticketOverlayRows(ticket: Ticket, facts: TicketDetails, lane: string, at: number, wait?: Decision, tall = false): DetailRow[] {
@@ -321,20 +321,23 @@ export function placeTicketList(anchor: Box, tickets: readonly Ticket[], cell: C
 }
 
 /** T492: Crew's "+N more" list on the same card, a chat a row, its words cut on whole characters to the row. */
-export function placeCrewList(anchor: Box, chats: readonly { id: string; text: string }[], cell: Cell, pane: Box, protectedPills: readonly Box[]) {
+export function placeCrewList(anchor: Box, chats: readonly { id: string; text: string }[], cell: Cell, pane: Box, protectedPills: readonly Box[], page?: ListPage) {
   const room = listRowColumns(cell)
   const cut = (text: string) => { const parts = graphemes(text); return parts.length <= room ? text : parts.slice(0, room - 1).join('').trimEnd() + ellipsis }
-  return placeList(anchor, chats.map(chat => ({ key: `crew-list:${chat.id}`, text: cut(chat.text), chat: chat.id })), cell, pane, protectedPills)
+  const placed = placeList(anchor, chats.map(chat => ({ key: `crew-list:${chat.id}`, text: cut(chat.text), chat: chat.id })), cell, pane, protectedPills, decisionCard.columns, page)
+  // T562: with room for only the last row there is nothing to page through, so no list is drawn (as on Tickets).
+  return placed?.rows.some(row => row.chat !== undefined) ? placed : undefined
 }
 
 function listPage(rows: DetailRow[], seats: number, page?: ListPage): DetailRow[] {
-  // The page follows its first ticket, so one that comes or leaves above it neither moves the rows nor skips a ticket.
-  const found = page ? rows.findIndex(row => row.ticket === page.ticket) : 0
+  // The page follows its first ticket or chat, so one that comes or leaves above it neither moves the rows nor skips one.
+  const idOf = (row: DetailRow) => row.ticket ?? row.chat
+  const found = page ? rows.findIndex(row => idOf(row) === page.id) : 0
   const start = found >= 0 ? found : page!.at < rows.length ? page!.at : 0
   const next = start + seats, left = rows.length - next
   // A short last page keeps its empty rows, so the card and its last row stay under the pointer.
   return [...rows.slice(start, next), ...Array.from({ length: Math.max(0, -left) }, (_, i) => ({ key: `ticket-list:empty:${i}`, text: '' })),
-    left > 0 ? { key: 'ticket-list:more', text: overflowCount(left), more: { next: { ticket: rows[next]!.ticket, at: next } } }
+    left > 0 ? { key: 'ticket-list:more', text: overflowCount(left), more: { next: { id: idOf(rows[next]!), at: next } } }
       : { key: 'ticket-list:more', text: ticketTab.listStart, more: {} }]
 }
 
@@ -413,17 +416,20 @@ export function endTicketDetailRow(row: string, columns: number, cell: number): 
   return marked
 }
 
-/** T469: the tall card's pill row: the mock-up link when the ask has one, Undo while an answer is held, then Hide. */
-export function tallControls(link: string | undefined, holding: boolean): FactsControl[] {
-  return [...(link === undefined ? [] : [{ label: link }]), ...(holding ? [{ label: ticketBand.undo }] : []), { label: ticketTab.hide }]
+/** T469: the tall card's pill row: the mock-up link when the ask has one, Undo while a press is held, Clear on an open ask (T566), then Hide. */
+export function tallControls(link: string | undefined, holding: boolean, clear = false): FactsControl[] {
+  return [...(link === undefined ? [] : [{ label: link }]), ...(holding ? [{ label: ticketBand.undo }] : []), ...(clear ? [{ label: ticketBand.clearIt }] : []), { label: ticketTab.hide }]
 }
 
-export function ticketControls(choices: readonly string[], selected: boolean, holding: boolean) {
+export function ticketControls(choices: readonly string[], selected: boolean, holding: boolean, clear = false) {
   const options: FactsControl[] = choices.map(choice => ({ label: choice, choice }))
   if (holding) options.push({ label: ticketBand.undo })
+  if (clear) options.push({ label: ticketBand.clearIt })
   if (selected) options.push({ label: ticketTab.details }, { label: ticketTab.hide })
   return labelFactsControls(options)
 }
+
+const isClear = (control: FactsControl) => control.choice === undefined && control.label === ticketBand.clearIt
 
 export function cardButtons(controls: readonly FactsControl[], cell: number) {
   const gap = Math.ceil(C.pillGap / cell)
@@ -541,26 +547,32 @@ type CardSpace = Pick<TicketPicture, 'scene' | 'width' | 'height' | 'inset' | 'f
 export function planTicketCard(picture: CardSpace, facts: TicketDetails, controls: readonly FactsControl[], cell: Cell,
   view?: View, sentNote?: string): TicketCardPlan | undefined {
   // T541: a pick from a count's list whose card finds no place above or beside the count stands over it, before the sheet.
-  return planCard(picture, facts, controls, cell, view, sentNote, false) ??
-    (picture.cardTarget ? undefined : planCard(picture, facts, controls, cell, view, sentNote, true))
+  const planWith = (floor: number, controls: readonly FactsControl[]) => planCard(picture, facts, controls, cell, view, sentNote, floor, false) ??
+    (picture.cardTarget ? undefined : planCard(picture, facts, controls, cell, view, sentNote, floor, true))
+  // T566: a held press's seconds have their room before the ticket's title and its question, and at the last before Details.
+  const floor = noteFloor(sentNote, cell.width)
+  return (floor > 1 ? planWith(floor, controls) ?? planWith(floor, controls.filter(control => control.label !== ticketTab.details)) : undefined) ?? planWith(1, controls)
 }
 
 function planCard(picture: CardSpace, facts: TicketDetails, controls: readonly FactsControl[], cell: Cell,
-  view: View | undefined, sentNote: string | undefined, over: boolean): TicketCardPlan | undefined {
-  const placeTicketCard: typeof placeCarCard = picture.cardTarget ? placeCarCard :
-    (picture, facts, controls, cell, mode, view, sentNote) => placeAnchoredCard(picture, facts, controls, cell, mode, view, sentNote, over)
+  view: View | undefined, sentNote: string | undefined, floor: number, over: boolean): TicketCardPlan | undefined {
+  const placeTicketCard = (...[picture, facts, controls, cell, mode, view, sentNote]: Parameters<typeof placeCarCard>) => picture.cardTarget
+    ? placeCarCard(picture, facts, controls, cell, mode, view, sentNote, floor)
+    : placeAnchoredCard(picture, facts, controls, cell, mode, view, sentNote, floor, over)
   if (facts.question === undefined) return placeTicketCard(picture, facts, controls, cell, true, view, sentNote) ??
     placeTicketCard(picture, facts, controls, cell, 'short', view)
   const inline = placeTicketCard(picture, facts, controls, cell, 'answers', view, sentNote)
   if (inline) return inline
   const pills = controls.some(control => control.choice !== undefined)
     ? [{ label: ticketTab.answer }, ...controls.filter(control => control.choice === undefined)] : controls
-  return (facts.livePill ? placeTicketCard(picture, facts, controls, cell, true, view, sentNote) : undefined) ??
-    placeTicketCard(picture, facts, pills, cell, 'answers', view, sentNote) ??
+  const withPills = (pills: readonly FactsControl[]) => placeTicketCard(picture, facts, pills, cell, 'answers', view, sentNote) ??
     placeTicketCard(picture, facts, pills, cell, true, view, sentNote)
+  // T566: where Clear does not fit beside Answer, the sheet that Answer opens has it.
+  return (facts.livePill ? placeTicketCard(picture, facts, controls, cell, true, view, sentNote) : undefined) ?? withPills(pills) ??
+    (pills !== controls && pills.some(isClear) ? withPills(pills.filter(pill => !isClear(pill))) : undefined)
 }
 
-function pillWordFit(facts: TicketDetails, lane: number, cell: number, mode: Exclude<CardFacts, false>) {
+function pillWordFit(facts: TicketDetails, lane: number, cell: number, mode: Exclude<CardFacts, false>, floor: number) {
   // Replay and stills use the lettering of their original card.
   if (!facts.livePill) return (room: number, note?: string) => {
     const fitted = ticketFactsRoom(facts, room, cell, note, mode)
@@ -589,6 +601,7 @@ function pillWordFit(facts: TicketDetails, lane: number, cell: number, mode: Exc
       const fixed = span([number, ...option]) + noteGap
       const minimumTitle = shortest ?? change(title, ellipsis)
       const noteColumns = note ? Math.max(1, Math.min(textColumns(note, cell), room - fixed - span([minimumTitle]))) : 0
+      if (note && noteColumns < floor) continue
       const limit = room - fixed - noteColumns
       const shown = titles.find(part => span([part]) <= limit) ??
         (!option.length && span([change(title, ellipsis)]) <= limit ? change(title, ellipsis) : undefined)
@@ -596,12 +609,14 @@ function pillWordFit(facts: TicketDetails, lane: number, cell: number, mode: Exc
       const parts = [number, shown, ...option]
       return { words: { parts, width: span(parts) }, noteColumns }
     }
+    const left = room - span([number]) - noteGap
+    if (note && floor > 1 && mode !== 'answers' && left >= floor) return { words: { parts: [number], width: span([number]) }, noteColumns: Math.min(textColumns(note, cell), left) }
   }
 }
 
 /** A card on the row above its anchor, inside the lane, with its pointer on the anchor's middle. */
 function placeAnchoredCard(picture: CardSpace, facts: TicketDetails, controls: readonly FactsControl[], cell: Cell,
-  mode: Exclude<CardFacts, false>, view?: View, sentNote?: string, over = false): TicketCardPlan | undefined {
+  mode: Exclude<CardFacts, false>, view?: View, sentNote?: string, floor = 1, over = false): TicketCardPlan | undefined {
   const target = picture.cardAnchor, band = picture.selectedBand
   if (!target || !band || !controls.length) return undefined
   const { box: anchor, lane, shift } = target
@@ -610,7 +625,7 @@ function placeAnchoredCard(picture: CardSpace, facts: TicketDetails, controls: r
   const rowFloor = Math.max(frameFloor(band.top, picture.inset), firstVisible * dy + halfStroke)
   const rowCeiling = Math.min(picture.height, picture.foot, band.bottom, lastVisible * dy) - halfStroke
   const placedButtons = cardButtons(controls, dx)
-  const fitWords = pillWordFit(facts, lane.index, dx, mode)
+  const fitWords = pillWordFit(facts, lane.index, dx, mode, floor)
   const wordsGap = Math.ceil(C.wordsGap / dx), padding = Math.ceil(C.padX / dx)
   const left = ticketFacts.gutterPx + halfStroke, right = picture.width - ticketFacts.gutterPx - halfStroke
   const { nameX, nameY, nameSize } = ticketLane
@@ -735,7 +750,7 @@ function placeAnchoredCard(picture: CardSpace, facts: TicketDetails, controls: r
 }
 
 function placeCarCard(picture: CardSpace, facts: TicketDetails, controls: readonly FactsControl[], cell: Cell,
-  mode: Exclude<CardFacts, false>, view?: View, sentNote?: string): TicketCardPlan | undefined {
+  mode: Exclude<CardFacts, false>, view?: View, sentNote?: string, floor = 1): TicketCardPlan | undefined {
   const target = picture.cardTarget, band = picture.selectedBand
   if (!target || !band || !controls.length) return undefined
   const { car, cars, shift, folded, railOffset = 0 } = target
@@ -761,7 +776,7 @@ function placeCarCard(picture: CardSpace, facts: TicketDetails, controls: readon
   const cardRow = Math.max(titleRow, firstCardRow(laneFloor, dy))
   const rowCeiling = Math.min(picture.height, picture.foot, band.bottom, lastVisible * dy) - halfStroke
   const placedButtons = cardButtons(controls, dx)
-  const fitWords = pillWordFit(facts, car.lane, dx, mode)
+  const fitWords = pillWordFit(facts, car.lane, dx, mode, floor)
   const wordsGap = Math.ceil(C.wordsGap / dx), padding = Math.ceil(C.padX / dx)
   const left = ticketFacts.gutterPx + halfStroke, right = picture.width - ticketFacts.gutterPx - halfStroke
   const foldLeft = picture.width - captionLimits.right - ticketFold.pillWidth

@@ -26,7 +26,7 @@ One promise before we go on. Oh My Clawd watches, and it passes your answers to 
 
 ## Install
 
-It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.347 on macOS, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories. Merge checks need Git 2.38 or newer.
+It is made for the Claude Code desktop app, on Windows and macOS: that is where the pictures show. In the terminal you get only the band, as text. Linux has not been tried. The latest version was tested with Claude Code 2.1.355 on macOS, so update Claude first if `/clawd` does nothing. Installing adds the plugin to Claude Code and changes nothing in your repositories. Merge checks need Git 2.38 or newer.
 
 **Desktop app.** Click **+** next to the prompt box, then **Plugins**. Click **Add marketplace**, enter `oh-my-clawd/oh-my-clawd`, then click **Add plugin**.
 
@@ -65,7 +65,7 @@ With no remote and no branch named `main`, `master`, `trunk` or `develop`, the Y
 - `/clawd tickets [on|off]` lists the tickets, or switches them on or off.
 - `/clawd go|later|no <ticket>` answers a waiting decision from the keyboard.
 - `/clawd party` plays a made-up repository; type it again to stop.
-- `/clawd snap [remark]` saves a snap of the pane.
+- `/clawd snap [remark]` saves a snap of the pane. Turn on the Snaps setting first.
 - `/clawd replay` replays recent work.
 - `/clawd feedback` prints links to report a problem or an idea.
 - `/clawd help` lists these.
@@ -95,6 +95,7 @@ The plugin settings:
 - **Open on start** (`openOnStart`): turn it off to open the pane only with `/clawd`.
 - **Motion** (`motion`): turn it off for steady lights and still pictures of the current state.
 - **Pixels per pane column** (`pixelsPerColumn`): change it only if the Yard is drawn too wide or too narrow for its pane.
+- **Snaps** (`snaps`): turn it on to save snaps of the pane with its camera button or `/clawd snap`.
 
 ## Update it
 

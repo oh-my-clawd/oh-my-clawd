@@ -154,6 +154,10 @@ export type Decision = {
   revision?: string
   quiet?: true | string[]
   openOnly?: true
+  /** T566: the engine's own question card: its chat stands still on it, so it is answered there and never cleared while that chat stands. */
+  isCard?: true
+  /** T566: the person has sent a message in the asking chat since it asked, so it may be answered already. */
+  messaged?: true
   boxOptions?: string[]
   id: string
   /** Tickets to Ride: the ticket (T12) this decision belongs to, where the asker named one. */

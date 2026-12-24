@@ -86,9 +86,14 @@ export function ticketLaneCount(yard: Yard): number {
   return new Set(yard.tickets?.list.filter(t => t.state !== 'dropped').map(t => laneOf(t,known))).size
 }
 
-export function autoFoldTickets(yard: Yard, width: number, laneCount: number): boolean {
+export function autoFoldTickets(yard: Yard, width: number, laneCount: number, onlySmall = onlySmallFits(yard, width, laneCount)): boolean {
   if (!yard.tickets?.isOn || laneCount === 0) return false
-  return laneCount > w.ticketFold.laneLimit || (width >= TICKET_GRID_MIN && Array.isArray(neonTicketGrid(yard, width)))
+  return laneCount > w.ticketFold.laneLimit || onlySmall
+}
+
+/** T559: the Full board does not fit this width, so Small stands in whatever was chosen. Under `TICKET_GRID_MIN` it is the side board's turn. */
+export function onlySmallFits(yard: Yard, width: number, laneCount: number): boolean {
+  return !!yard.tickets?.isOn && laneCount > 0 && width >= TICKET_GRID_MIN && Array.isArray(neonTicketGrid(yard, width))
 }
 
 /** The board keeps the latest Live ticket in each row. Dropped tickets never take a place. */
@@ -411,7 +416,7 @@ type TicketHeader = { stage: TicketStage; label: string; total: string; x: numbe
 export type TicketWelcomeCopy = { title: string[]; detail: string[]; command?: { prefix: string; value: string; ownLine: boolean } }
 export type TicketWelcomeLayout = { carX: number; carScale: number; textX: number; copy: TicketWelcomeCopy }
 export type TicketScene = Scene & { native: Scene; lanes: FleetLane[]; left: number; pitch: number; at?: number; columns?: { x: number; w: number }[]; clashes?:Yard['clashes']
-  headers: TicketHeader[]; folded?: boolean; side?: boolean; noFoot?: boolean; welcome?: TicketWelcomeLayout; legend?: { x:number; name:string; index:number }[] }
+  headers: TicketHeader[]; folded?: boolean; side?: boolean; noPill?: boolean; noFoot?: boolean; welcome?: TicketWelcomeLayout; legend?: { x:number; name:string; index:number }[] }
 
 /** Pack whole signs from Live leftwards, starting at the existing stage columns. */
 export function ticketHeaders({ width, left, pitch, columns, lanes }: Pick<TicketScene, 'width' | 'left' | 'pitch' | 'columns' | 'lanes'>): TicketHeader[] {

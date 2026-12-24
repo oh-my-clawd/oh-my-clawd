@@ -18,12 +18,12 @@ import { BEAT_MS, DROP_MS, LAST_SEEN_MS, fileName, heartbeatOf, parseHeartbeat, 
 import { JANITOR_LOG } from '../src/janitor.ts'
 import { isStoreKey, storeFolder } from '../src/store-folder.ts'
 import { missingStoreFile, optionalText, reserveTicketId } from './store.ts'
-import { bandCard, closeIdPrefixLength, compactToast, crewLimits, feedbackWords, firstStartWords,heartbeatTimerGraceMs, heartbeatWriteMs, hiddenStoreCheckMs, identityLimits, isCompactPoint, isReleaseTag, noDrift, partyWords, seenForMs, readWords, sessionsCheckMs, setupClaimTimeoutMs, setupWords, snapInboxLine, snapWords, storeCheckMs, thresholds, ticketBand, ticketBriefing, ticketIdsInRelease, ticketList, ticketPromptV2, ticketSaid, ticketSweep, ticketTold, ticketToolV2, ticketTyped, ticketUntracked, ticketWaitNudge, toolSaid, trackWarnings, transcriptLimits, words } from '../src/words.ts'
+import { bandCard, closeIdPrefixLength, compactToast, crewLimits, feedbackWords, firstStartWords,heartbeatTimerGraceMs, heartbeatWriteMs, hiddenStoreCheckMs, identityLimits, isCompactPoint, isReleaseTag, noDrift, partyWords, seenForMs, readWords, sessionsCheckMs, setupClaimTimeoutMs, setupWords, snapInboxLine, snapWords, storeCheckMs, thresholds, ticketBand, ticketBriefing, ticketIdsInRelease, ticketList, ticketPromptV2, ticketSaid, ticketTold, ticketTyped, ticketUntracked, ticketWaitNudge, toolSaid, trackWarnings, transcriptLimits, words } from '../src/words.ts'
 import { untrackedBranch } from '../src/untracked.ts'
 import { freshWatch, hasOpenAsk, needsNudge, textLeavesWait, toolLeavesWait, toolWait, type TurnWatch } from '../src/waitnudge.ts'
 import { batchesOf, inboxOf, isDirectorChat, isModRepo, parseSeen, parseSnapMeta, SEEN_FILE, seenText, shortId, snapFiles, snapFolderName, unseenSnaps, versionOf, type Shown, type Snap, type SnapSource } from '../src/snaps.ts'
-import { answerIs, appDelivery, askedEvent, askOf, claimedDeliveryMessage, closeConflictingProduction, CONFIRM_IN_CHAT, deliveryNeedsGit, foldWaits, shortName, filedText, logName, mergeLogs, opensCard, ownAsks, pressMessage, pressPlan, productionCardClose, cardDismissed, prunedLines, quietAnswers, readWaitKey, retireGoneDeliveries, samePress, startedWaits, supersededWaits, openQuestions, withCardText, signalboxFolder, signalboxLines, uniqueWait, versionedAsk, waitingDeliveries, waitId, waitKey, waitVersion, wakeForPress, type AskedEvent, type By, type DecisionEvent, type PressEvent } from '../src/decisions.ts'
-import { answeredFact, branchFacts, briefingOf, candidatesOf, commandOf, firstReleaseAt, goKey, hasNoButtons, heldCandidates, heldPresses, isClosedAsk, HOLD_MS, landingsOf, linkFacts, loggedLandings, workFact, tipEvents, yardListText, mergedSweepTickets, mergeTicketLogs, planAnswer, pressBriefing, sentEvent, startAsksClosed, ticketAction, ticketAnswerText, ticketBranch, ticketBranches, ticketHistorySince, ticketsOf, ticketsOnFrom, ticketToolAction, TICKET_SCHEMA, type Command, type ToolContext, type Told } from '../src/tickets.ts'
+import { answerIs, appDelivery, askedEvent, askOf, claimedDeliveryMessage, closeConflictingProduction, CONFIRM_IN_CHAT, deliveryNeedsGit, foldWaits, isProductionWait, shortName, filedText, logName, mergeLogs, messagedMarks, opensCard, ownAsks, pressMessage, pressPlan, productionCardClose, cardDismissed, prunedLines, quietAnswers, readWaitKey, retireGoneDeliveries, samePress, startedWaits, supersededWaits, openQuestions, clearedQuestions, clearOffer, clearPlan, hiddenCopies, withCardText, withoutClears, signalboxFolder, signalboxLines, uniqueWait, versionedAsk, waitingDeliveries, waitId, waitKey, waitVersion, wakeForPress, type AskedEvent, type By, type DecisionEvent, type PressEvent } from '../src/decisions.ts'
+import { answeredFact, branchFacts, briefingOf, candidatesOf, commandOf, firstReleaseAt, goKey, hasNoButtons, heldCandidates, heldPresses, isClosedAsk, HOLD_MS, landingsOf, linkFacts, loggedLandings, workFact, tipEvents, yardListText, mergedSweepTickets, mergeTicketLogs, planAnswer, pressBriefing, sentEvent, startAsksClosed, ticketAction, ticketAnswerText, ticketBranch, ticketBranches, ticketHistorySince, ticketsOf, ticketsOnFrom, ticketToolAction, ticketToolDescription, unstartedLinks, TICKET_SCHEMA, type Command, type ToolContext, type Told } from '../src/tickets.ts'
 import type { Ticket, TicketBy, TicketEvent, TicketRider, Tickets, TicketTarget } from '../types/tickets.ts'
 import { askEntry, branchEntries, cappedLines, chatEntries, chatEntry, committers, digestOf, eventCount, gitEntries, goneBranches, helperStarted, isDigestEntry, launchedHelperId, launchedSessionId, LOG_SHOWN, mergeSharedLogs, parseLogEntry, routineEntry, sameLog, ticketEntry, updateLogLines, worldEntries, type GitTips, type LogEntry } from '../src/sharedlog.ts'
 import { helperLaunchTicket, openHelperTickets, type HelperTickets } from '../src/ticket-workers.ts'
@@ -46,7 +46,7 @@ import { readCodex } from './codex.ts'
 // read or drawn is in src/.
 
 /** What the pane draws: the live Yard, or none yet. */
-type TicketGit = { ticketHistory?: TicketHistory; tagged?: TaggedTips; landed?: ReadonlyMap<string, string> }
+type TicketGit = { ticketHistory?: TicketHistory; tagged?: TaggedTips; landed?: ReadonlyMap<string, string>; unstarted?: ReadonlySet<string> }
 type Held = TicketGit & { cwd: string; fingerprint: string; read: GitRead | ReadFailed; yard?: Yard; key?: string; gitProblem?: string }
 
 let held: Held | undefined
@@ -462,7 +462,7 @@ async function readOnce($: EngineInterface, force: boolean, run: number, at?: st
     if (!force && held?.read.ok && storeCommon === common) return
     switchRead = loadSwitch($, { cwd, common })
     void switchRead.then(async on => {
-      if (on && (at ?? await chatFolder($)) === cwd && identity === identitySession && run === refreshRun) await registerTicketTool($)
+      if (on && (at ?? await chatFolder($)) === cwd && identity === identitySession && run === refreshRun) await registerTicketTool($, common)
     }).catch(() => undefined)
   }
   // A squash merge another chat saw stays merged here, also after later edits on the trunk.
@@ -518,7 +518,7 @@ async function readOnce($: EngineInterface, force: boolean, run: number, at?: st
   const [events, on] = initial ?? [differentRepo ? [] : ticketEvents, !differentRepo && ticketsOn]
   const ticketGit = read.ok && on
     ? await readTicketGit($, cwd, cache, read, now, events, differentRepo ? [] : logEvents, differentRepo ? undefined : previous)
-    : !differentRepo ? { ticketHistory: previous?.ticketHistory, tagged: previous?.tagged, landed: previous?.landed } : {}
+    : !differentRepo ? { ticketHistory: previous?.ticketHistory, tagged: previous?.tagged, landed: previous?.landed, unstarted: previous?.unstarted } : {}
   const latest = at ?? await chatFolder($)
   if (run !== refreshRun) return
   if (latest !== folder) {
@@ -569,11 +569,11 @@ function compose(now: number, isTick = false): void {
   if (held === undefined) return
   // Log writes can resume with a timestamp taken before a newer compose.
   if (held.yard) now = Math.max(now, held.yard.at)
-  const { read, cwd, tagged, ticketHistory, landed } = held
+  const { read, cwd, tagged, ticketHistory, landed, unstarted } = held
   const name = cwd.replace(/\\/g, '/').split('/').filter(Boolean).at(-1) ?? 'repository'
   const previousCodex = new Map(held.yard?.actors.filter(actor => actor.codexPose !== undefined).map(actor => [actor.id, actor] as const))
   const yard: Yard & { helperTickets?: HelperTickets } = read.ok
-    ? buildYard(read, now, { setup, setupOwner, chatName: nameOfThisChat(session) ?? words.thisChat, ...(janitorText === undefined ? {} : { janitorLog: janitorText }), tickets: { isOn: ticketsOn, events: ticketEvents, tagged, ticketHistory, landed }, people: { crew, beats: others, recordedBeats, session, observer, cwd, events: logEvents, sharedLog: sharedLaunches, helperTickets, parentSession, sessions: appSessions, transcriptTitles, codex: codexCommon === read.common ? codex : [], previousCodex } })
+    ? buildYard(read, now, { setup, setupOwner, chatName: nameOfThisChat(session) ?? words.thisChat, ...(janitorText === undefined ? {} : { janitorLog: janitorText }), tickets: { isOn: ticketsOn, events: ticketEvents, tagged, ticketHistory, landed, unstarted }, people: { crew, beats: others, recordedBeats, session, observer, cwd, events: logEvents, sharedLog: sharedLaunches, helperTickets, parentSession, sessions: appSessions, listedAt, transcriptTitles, codex: codexCommon === read.common ? codex : [], previousCodex } })
     : failedYard(read, now, name, cwd)
   if (yard.helperTickets !== undefined) helperTickets = yard.helperTickets
   const common = setupCommon(read, cwd)
@@ -1145,7 +1145,7 @@ function seekIdentity($: EngineInterface, cli: string, now: number, byUser = fal
     return
   }
   const reading: IdentityRead = {
-    work: readIdentity($, cli, () => identityReading === reading && !heartbeatEnded).catch(() => false),
+    work: readIdentity($, cli, now, () => identityReading === reading && !heartbeatEnded).catch(() => false),
     pollAt: byUser ? undefined : now,
   }
   identityReading = reading
@@ -1172,7 +1172,7 @@ function seekIdentity($: EngineInterface, cli: string, now: number, byUser = fal
   })
 }
 
-async function readIdentity($: EngineInterface, cli: string, isCurrent: () => boolean): Promise<boolean> {
+async function readIdentity($: EngineInterface, cli: string, now: number, isCurrent: () => boolean): Promise<boolean> {
   const reading = readAppRecords($)
   if (!await waitOnIdentity($, () => reading) || !isCurrent()) return false
   let records = await reading
@@ -1201,7 +1201,10 @@ async function readIdentity($: EngineInterface, cli: string, isCurrent: () => bo
     }
   }
   const priorAliases = desktopAliases, priorSession = session, priorParent = parentSession
-  if (listing !== undefined) appSessions = sessionsOf(listing) ?? []
+  if (listing !== undefined) {
+    appSessions = sessionsOf(listing) ?? []
+    listedAt = now
+  }
   rememberAppRecords([...(listing ?? []), ...records.slice().reverse()])
   const next = isDesktopId(cli) ? cli : directAliases.get(cli) ?? historical ?? session
   const account = records.find(row => appId(row) === next) ?? listing?.find(row => appId(row) === next)
@@ -1644,6 +1647,8 @@ async function readOthers($: EngineInterface, now: number): Promise<void> {
 }
 
 let appSessions: AppSession[] = []
+/** When the app was asked for them. A failed call leaves both as they were. */
+let listedAt: number | undefined
 let sessionsAt = -Infinity
 let transcriptTitles = new Map<string, string>()
 const titleCache: TitleCache = new Map()
@@ -1699,6 +1704,7 @@ async function readSessions($: EngineInterface, now: number): Promise<void> {
   const listing = session === undefined ? undefined : await listApp($)
   if (listing !== undefined) {
     appSessions = sessionsOf(listing) ?? []
+    listedAt = now
     rememberAppRecords(listing)
   }
   const dir = await claudeDir($)
@@ -1745,7 +1751,7 @@ export async function checkStore($: EngineInterface, onTimer = false): Promise<v
       await readSharedLog($)
       const dir = await beatFolder($, repo)
       if (!await stillHere($, repo)) return
-      if (on && beforeSwitch === ticketsOn && held?.read.ok && identity === identitySession) void registerTicketTool($)
+      if (on && beforeSwitch === ticketsOn && held?.read.ok && identity === identitySession) void registerTicketTool($, repo.common)
       if (dir !== undefined) await readSetup($, dir, repo.common, held?.read.ok && held.read.hasTrackFile)
       if (!await stillHere($, repo)) return
       // Publish related reads together, without overwriting an action saved during this poll.
@@ -2018,7 +2024,7 @@ async function advanceGuide($: EngineInterface, repo: Repo, input?: Record<strin
       if (!ticketEvents.some(one => one.kind === 'orchestrator') &&
         !await appendTicketLog($, [orchestrate(whoOf(by), now, setup.role)], repo)) return
     }
-    await registerTicketTool($)
+    await registerTicketTool($, repo.common)
     guideTool = repo.common
   }
   if (guideMovedHere(repo)) {
@@ -2363,10 +2369,7 @@ export async function fileAsk($: EngineInterface, input: unknown): Promise<strin
     if (typeof call.id !== 'string' && typeof call.tool_use_id === 'string') event.toolUseId = call.tool_use_id
     const saved = await storeAsk($, event, repo)
     if (saved === undefined) return toolSaid.notFiledLog
-    if (call.agentId === undefined && await stillHere($, repo)) {
-      watch.asked = true
-      turnFiled.add(saved.id)
-    }
+    if (call.agentId === undefined && await stillHere($, repo)) watch.asked = true
     return `${filedText({ ...ask, id: saved.id })}${warning}`
   } catch (error) {
     return `${toolSaid.notFiled}${toolSaid.notFiledWhy(error instanceof Error ? error.message : String(error))}`
@@ -2478,13 +2481,20 @@ async function consumePersonWaits($: EngineInterface, repo: Repo): Promise<Perso
   if (by === undefined || !await stillHere($, repo)) return {}
   await writeCloses($, supersededWaits(logEvents, by, now, turnAsks), now, repo)
   // T358: the person's message may answer one of this chat's open questions; the chat closes that one itself.
-  const open = openQuestions(logEvents, by.session, repeatedAsks)
-  const asking = open.length === 0 ? {} : { notes: [noDrift.openQuestionsNote(open)] }
+  const open = openQuestions(logEvents, by.session, new Set(watchingCalls.keys()))
+  const asking = open.length === 0 ? {} : { notes: [noDrift.openQuestionsNote(open, open.some(asked => isProductionWait({ asked })))] }
+  const marks = messagedMarks(logEvents, open, by, now)
+  if (marks.length > 0 && await appendLog($, marks, now, repo)) {
+    compose(now)
+    await show($, now, true)
+  }
   const quiet = quietAnswers(logEvents, by.session)
-  if (quiet.length === 0) return asking
-  const seen = quiet.map(({ asked }): DecisionEvent => ({ kind: 'delivered', id: asked.id, at: now, by, version: waitVersion(asked) }))
+  const cleared = clearedQuestions(logEvents, by.session)
+  if (quiet.length === 0 && cleared.length === 0) return asking
+  const told = (asked: AskedEvent): DecisionEvent & { kind: 'delivered' } => ({ kind: 'delivered', id: asked.id, at: now, by, version: waitVersion(asked) })
+  const seen = [...quiet.map(({ asked }) => told(asked)), ...cleared.map(asked => ({ ...told(asked), cleared: true as const }))]
   if (!await appendLog($, seen, now, repo)) return asking
-  return { notes: [...quiet.map(({ asked, press }) => noDrift.quietNote(asked.title, press!.choice)), ...(asking.notes ?? [])] }
+  return { notes: [...quiet.map(({ asked, press }) => noDrift.quietNote(asked.title, press!.choice)), ...cleared.map(asked => noDrift.clearedNote(asked.title)), ...(asking.notes ?? [])] }
 }
 
 /** The close tool: a chat closes an open decision, its own or another's, with a reason the log keeps. */
@@ -2519,7 +2529,10 @@ export async function closeAsk($: EngineInterface, input: unknown): Promise<stri
     if (endsGuide && !await skipGuide($, repo.common)) return toolSaid.notClosedLog
     const now = await $.clock.now()
     const closedBy = await byThis($, repo)
-    if (closedBy === undefined || !await appendLog($, [{ kind: 'closed', id, at: now, by: closedBy, version: asked.version, reason }], now, repo)) return toolSaid.notClosedLog
+    if (closedBy === undefined) return toolSaid.notClosedLog
+    // Withdrawing the newest copy of a question leaves the older ones open, as a dismissed card does, unless they go with it (T566).
+    const copies = reason === noDrift.withdrawn ? hiddenCopies(logEvents, id) : []
+    if (!await appendLog($, [asked, ...copies].map((one): DecisionEvent => ({ kind: 'closed', id: one.id, at: now, by: closedBy, version: one.version, reason })), now, repo)) return toolSaid.notClosedLog
     if (asked.auto !== 'permission') await noteLog($, [askEntry({ kind: 'closed', reason }, id, asked.title, now, whoOf(closedBy), asked.ticket, asked.version)], repo)
     compose(now)
     await show($, now, true)
@@ -2586,7 +2599,44 @@ export function answerFromPane($: EngineInterface, key: string, choice: string, 
   return step
 }
 
+/**
+ * T566: the person clears one open question from the pane: `clearFromPane($, offer.key, repoForYard(yard))`, with `offer` from
+ * `clearOffer(decision, yard)`. It closes the question for every chat, answers nothing and wakes nobody; the asking chat is told once,
+ * beside the person's next message there. It waits its turn behind a press being recorded, and an answer always wins over a clear.
+ */
+export function clearFromPane($: EngineInterface, key: string, common: string | undefined): Promise<{ isCleared: boolean; said: string }> {
+  const step = pressing.then(() => recordClear($, key, common))
+  pressing = step.catch(() => undefined)
+  return step
+}
+
+async function recordClear($: EngineInterface, key: string, common: string | undefined): Promise<{ isCleared: boolean; said: string }> {
+  const refused = (said: string) => ({ isCleared: false, said })
+  if (partyOn()) return refused(partyWords.caption)
+  try {
+    const repo = await currentRepo($, true)
+    if (repo === undefined) return refused(readWords.couldNotRead)
+    if (repo.common !== common) return refused(noDrift.wrongRepo)
+    await readLog($, repo)
+    const now = await $.clock.now()
+    const by = await byThis($, repo)
+    if (!await stillHere($, repo)) return refused(noDrift.wrongRepo)
+    if (by === undefined) return refused(noDrift.notRecorded)
+    const { id } = readWaitKey(key)
+    // An answer still in its Undo time is not in the log yet.
+    if ([...pending.values()].some(held => held.choice !== undefined && readWaitKey(held.id).id === id && pressCounts(held.id))) return refused(noDrift.answerComing)
+    const plan = clearPlan(logEvents, key, now, by)
+    if (plan.close === undefined) return refused(plan.why)
+    if (!await writeCloses($, [plan.close], now, repo)) return refused(await stillHere($, repo) ? noDrift.notRecorded : noDrift.wrongRepo)
+    return { isCleared: true, said: noDrift.cleared }
+  } catch {
+    return refused(noDrift.notRecorded)
+  }
+}
+
 async function recordPress($: EngineInterface, key: string, choice: string, common: string | undefined): Promise<Answered> {
+  let reopened: { from: DecisionEvent[]; to: DecisionEvent[] } | undefined
+  let isSaved: boolean | undefined
   try {
     const repo = await currentRepo($, true)
     if (repo === undefined) return { isRecorded: false, isDelivered: false, why: readWords.couldNotRead }
@@ -2602,6 +2652,11 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
     await readTicketLog($, repo)
     const now = await $.clock.now()
     if (!await stillHere($, repo)) return { isRecorded: false, isDelivered: false, why: noDrift.wrongRepo }
+    // T566: an answer wins over a clear, so the question is read as if it stood: another window may have cleared it during the hold.
+    if (isClearedAway(key)) {
+      reopened = { from: logEvents, to: withoutClears(logEvents, id) }
+      logEvents = reopened.to
+    }
     compose(now)
     const decision = held?.yard && bandPressDecision(held.yard, id)
     if (seen && decision && (seen.session !== decision.session || seen.ticket !== decision.ticket || seen.title !== decision.title)) {
@@ -2641,7 +2696,7 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
       }
     }
     const isStart = isElsewhere && choice === guidedWords.guide.options[0]
-    const isSaved = isStart ? await startGuideHere($, repo, id, version, plan.events, now) : await appendLog($, plan.events, now, repo)
+    isSaved = isStart ? await startGuideHere($, repo, id, version, plan.events, now) : await appendLog($, plan.events, now, repo)
     if (isSaved === undefined) return { isRecorded: false, isDelivered: false, why: noDrift.changed }
     if (!isSaved) return { isRecorded: false, isDelivered: false, why: await stillHere($, repo) ? noDrift.notRecorded : noDrift.wrongRepo }
     const closed = plan.events.some(one => one.kind === 'closed')
@@ -2669,6 +2724,12 @@ async function recordPress($: EngineInterface, key: string, choice: string, comm
       to: production || decision.source === 'git' ? root?.name : isElsewhere ? by.name : decision.askedByName }
   } catch {
     return { isRecorded: false, isDelivered: false, why: noDrift.notRecorded }
+  } finally {
+    // The answer was refused after all: the clear stands.
+    if (reopened !== undefined && !isSaved && logEvents === reopened.to) {
+      logEvents = reopened.from
+      compose(await $.clock.now().catch(() => Date.now()))
+    }
   }
 }
 
@@ -2887,7 +2948,7 @@ export async function switchOnFirst($: EngineInterface): Promise<void> {
   if (!await readSwitch($, repo)) return
   compose(now)
   await show($, now, true)
-  await registerTicketTool($)
+  await registerTicketTool($, repo.common)
 }
 
 /** Reads this repository's switch, once the first git read has told where it is. */
@@ -2976,13 +3037,14 @@ async function appendTicketLog($: EngineInterface, events: readonly TicketEvent[
 
 // A session shares its in-flight or successful registration. A refusal can retry on the next switch read.
 const ticketRegistrations = new WeakMap<object, Promise<void>>()
-function registerTicketTool($: EngineInterface): Promise<void> {
+function registerTicketTool($: EngineInterface, common: string): Promise<void> {
   const identity = identitySession
   if (!identity) return Promise.resolve()
   const previous = ticketRegistrations.get(identity)
   if (previous) return previous
   const attempt = (async () => {
-    await $.tool.register({ name: 'ticket', description: `${ticketToolV2.description} ${ticketSweep.description}`, inputSchema: TICKET_SCHEMA, isDeferred: false })
+    const manifest = await readText($, `${common.replace(/\/\.git$/, '')}/.claude-plugin/plugin.json`)
+    await $.tool.register({ name: 'ticket', description: ticketToolDescription(manifest), inputSchema: TICKET_SCHEMA, isDeferred: false })
   })().catch(() => { ticketRegistrations.delete(identity) })
   ticketRegistrations.set(identity, attempt)
   return attempt
@@ -3125,9 +3187,11 @@ async function readTicketGit($: EngineInterface, cwd: string, cache: Cache, read
   const tagged = new Map<string, Map<string, number | undefined>>()
   // Linked tips may predate the walk. Ask Git about those tips directly,
   // including open branches and parked tickets from before pauses saved a stage.
-  const branch = branchFacts(read)
   const links = linkFacts(events)
-  const { list } = ticketsOf({ now, isOn: true, events, decisionEvents, decisions: [], work: [], branch })
+  const { list } = ticketsOf({ now, isOn: true, events, decisionEvents, decisions: [], work: [], branch: branchFacts(read) })
+  const unstarted = await unstartedLinks(path => optionalText($, path), cache, read,
+    list.flatMap(({ id, state }) => state === 'dropped' ? [] : links.get(id) ?? []), ticketHistory)
+  const branch = branchFacts(read, unstarted)
   const landedAt = landingsOf({ events, landed: cache.landed, ticketHistory })
   // A branch deleted right after a squash merge was never read as merged: its last tip is judged here.
   const unproven = list.flatMap(({ id, state }) => {
@@ -3168,15 +3232,18 @@ async function readTicketGit($: EngineInterface, cwd: string, cache: Cache, read
       tagged.set(tip, lanes)
     }
   }
-  return { ticketHistory, tagged, landed: cache.landed }
+  return { ticketHistory, tagged, landed: cache.landed, unstarted }
 }
 
 // ---- The held press (D3) ---------------------------------------------------------
 
-type Pending = { id: string; choice: string; to?: string; toName: string; at: number; /** A production decision asks for the person's card in the orchestrator chat. */ isProduction: boolean }
+/** T566: a hold without a choice is a clear: it answers nothing, and an older mod that reads the saved holds skips it. */
+type Pending = { id: string; choice?: string; to?: string; toName: string; at: number; /** A production decision asks for the person's card in the orchestrator chat. */ isProduction: boolean }
 const pending = new Map<string,Pending>()
 const cancelling = new WeakSet<Pending>()
 const committing = new WeakSet<Pending>()
+/** T566: the last press of each row whose hold ran out: the row keeps its line, without buttons, until it leaves the band. */
+const sending = new Map<string, Pending>()
 let heldChecked = false
 let heldLegacyAliases: ReadonlyMap<string, string> | undefined
 const restoredLegacyPresses = new Set<string>()
@@ -3195,6 +3262,11 @@ export const pendingPress = (id?: string): Pending | undefined => {
 export const pressCounts = (id: string): boolean => {
   const press = pending.get(id)
   return press !== undefined && !cancelling.has(press)
+}
+/** T566: the press a row has just sent. `isLeaving`: the row is only drawn on its way out; a row that still waits keeps the line while its press is written. */
+export const sentPress = (id: string, isLeaving: boolean): Pending | undefined => {
+  const press = sending.get(id)
+  return press && (isLeaving || committing.has(press)) ? press : undefined
 }
 export const bandNote = (now: number): string | undefined => bandSaid && now < bandSaid.until ? bandSaid.text
   : bandDelivery ? ticketBand.queued(bandDelivery.press.choice, bandDelivery.to)
@@ -3230,20 +3302,39 @@ function updateBandDelivery($: EngineInterface, now: number): void {
   }
 }
 
+/** T566: the person cleared this very question, here or in another window. */
+export function isClearedAway(key: string): boolean {
+  const { id, version } = readWaitKey(key)
+  const fold = foldWaits(logEvents).get(id)
+  return fold?.closed?.cleared === true && waitVersion(fold.asked) === version
+}
+
+/** T566: a held clear gives way to the person's answer; an answer already held gives way to nothing. */
+const holdsPlace = (id: string, choice: string | undefined): boolean => {
+  const press = pending.get(id)
+  return press !== undefined && (choice === undefined || press.choice !== undefined)
+}
+
+/** T566: the clear of an open question, held as an answer is. */
+export function holdClear($: EngineInterface, id: string, common: string | undefined): Promise<void> {
+  return holdPress($, id, undefined, '', common)
+}
+
 function changeHold(change: () => Promise<void>): Promise<void> {
   const step = changingHold.then(change)
   changingHold = step.catch(() => undefined)
   return step
 }
 
-export function holdPress($: EngineInterface, id: string, choice: string, to: string, common: string | undefined): Promise<void> {
+/** `choice` is undefined for a clear (`holdClear`). */
+export function holdPress($: EngineInterface, id: string, choice: string | undefined, to: string, common: string | undefined): Promise<void> {
   if (partyOn()) return Promise.resolve()
   let shown: Pending | undefined
   // T221: the hold shows at the click, not when the queue reaches it; a press waiting behind another answer's delivery looked lost.
-  if (common !== undefined && common === storeCommon && !pending.has(id)) {
+  if (common !== undefined && common === storeCommon && !holdsPlace(id, choice)) {
     const yard = liveYard()
     const card = yard && bandPressDecision(yard, id)
-    if (!(yard && isClosedAsk(yard, id)) && !(card && (opensCard(card) || hasNoButtons(card)))) {
+    if (choice === undefined ? card && clearOffer(card, yard) : !(yard && isClosedAsk(yard, id) && !isClearedAway(id)) && !(card && (opensCard(card) || hasNoButtons(card)))) {
       shown = showHold($, id, choice, to, yard, card)
     }
   }
@@ -3256,11 +3347,12 @@ export function holdPress($: EngineInterface, id: string, choice: string, to: st
   }))
 }
 
-function showHold($: EngineInterface, id: string, choice: string, to: string, yard: Yard | undefined, card: Yard['decisions'][number] | undefined): Pending {
+function showHold($: EngineInterface, id: string, choice: string | undefined, to: string, yard: Yard | undefined, card: Yard['decisions'][number] | undefined): Pending {
   const recipient = card?.isProduction || card?.source === 'git' ? yard?.roster?.orchestrator ?? yard?.tickets?.orchestrator
     : card?.setup && isGuideElsewhere() ? { session, name: nameOfThisChat(session) ?? bandCard.recipient } : undefined
   // The pane's id already includes the wait's version and revision when needed.
   const press = { id, choice, to: recipient?.session ?? card?.session, toName: recipient?.name ?? to, at: Date.now(), isProduction: card?.isProduction === true }
+  pending.delete(id) // a clear it replaces: the newest hold is the one the panes show
   pending.set(id, press)
   bandSaid = undefined
   bandDelivery = undefined
@@ -3268,7 +3360,7 @@ function showHold($: EngineInterface, id: string, choice: string, to: string, ya
   return press
 }
 
-async function beginHold($: EngineInterface, id: string, choice: string, to: string, common: string | undefined, shown?: Pending): Promise<void> {
+async function beginHold($: EngineInterface, id: string, choice: string | undefined, to: string, common: string | undefined, shown?: Pending): Promise<void> {
   const drop = () => { if (shown && pending.get(id) === shown) pending.delete(id) }
   const repo = await currentRepo($, true).catch(() => undefined) // a refused cwd read fails closed
   if (repo === undefined) { drop(); sayInBand($, readWords.couldNotRead); return }
@@ -3276,14 +3368,15 @@ async function beginHold($: EngineInterface, id: string, choice: string, to: str
   const yard = liveYard()
   const card = yard && bandPressDecision(yard, id)
   // B5: a press for a question that has closed is dropped, with a note: the buttons leave in the draw that closes it, so this is a press that was already on its way.
-  if (yard !== undefined && isClosedAsk(yard, id)) {
+  if (yard !== undefined && isClosedAsk(yard, id) && !(choice !== undefined && isClearedAway(id))) {
     drop()
     sayInBand($, noDrift.alreadyClosed)
     return
   }
-  if (card && (opensCard(card) || hasNoButtons(card))) {
+  if (choice === undefined ? !card || !clearOffer(card, yard) : card && (opensCard(card) || hasNoButtons(card))) {
     drop()
-    sayInBand($, ticketBand.startIsIn(card.askedByName))
+    if (choice === undefined) { sayInBand($, noDrift.notOpen); return }
+    sayInBand($, ticketBand.startIsIn(card!.askedByName))
     return
   }
   const path = await heldFile($, repo)
@@ -3292,7 +3385,7 @@ async function beginHold($: EngineInterface, id: string, choice: string, to: str
   if (!await stillHere($, repo)) { drop(); sayInBand($, noDrift.wrongRepo); return }
   if (shown !== undefined) {
     if (pending.get(id) !== shown || !isHeld(shown)) return
-  } else if (pending.has(id)) return
+  } else if (holdsPlace(id, choice)) return
   const press = shown ?? showHold($, id, choice, to, yard, card)
   try {
     await saveHeld($, path, repo)
@@ -3318,14 +3411,18 @@ async function finishHeld($: EngineInterface, press: Pending, common: string): P
   const path = await heldFile($, repo)
   if (!path || pending.get(press.id) !== press || !isHeld(press)) return
   committing.add(press)
+  for (const [id, one] of sending) if (Date.now() - one.at > thresholds.minuteMs) sending.delete(id)
+  sending.set(press.id, press)
   redrawAll($)
-  const result = await answerFromPane($, press.id, press.choice, common)
+  const result: Answered & { said?: string } = press.choice !== undefined ? await answerFromPane($, press.id, press.choice, common)
+    : await clearFromPane($, press.id, common).then(({ isCleared, said }) => ({ isRecorded: isCleared, isDelivered: false, ...(isCleared ? { said } : { why: said }) }))
   committing.delete(press)
+  if (!result.isRecorded && sending.get(press.id) === press) sending.delete(press.id)
   if (pending.get(press.id) !== press) return
   if (result.why === noDrift.notRecorded || result.why === noDrift.wrongRepo) { sayInBand($, result.why); return }
   pending.delete(press.id)
   if (result.queued === undefined) {
-    sayInBand($, result.said ?? result.why ?? noDrift.recorded(press.choice))
+    sayInBand($, result.said ?? result.why ?? noDrift.recorded(press.choice ?? ''))
   } else {
     bandSaid = undefined
     bandDelivery = { press: result.queued, to: result.to ?? press.toName }
@@ -3341,7 +3438,7 @@ async function heldFile($: EngineInterface, repo: Repo): Promise<string | undefi
 }
 
 async function saveHeld($: EngineInterface, path: string, repo: Repo): Promise<void> {
-  const text = JSON.stringify([...pending.values()].filter(press => !cancelling.has(press)))
+  const text = JSON.stringify([...pending.values()].filter(press => !cancelling.has(press)).map(press => press.choice === undefined ? { ...press, clear: true } : press))
   if (!await stillHere($, repo)) throw Error()
   await $.fs.write(`${path}.tmp`, text)
   if (!await stillHere($, repo)) throw Error()
@@ -3379,14 +3476,15 @@ async function restorePress($: EngineInterface, repo: Repo): Promise<void> {
   try { saved = JSON.parse(text ?? 'null') } catch { return }
   // Previous versions stored a single object, or null after Undo.
   for (const item of Array.isArray(saved) ? saved : [saved]) {
-    if (!item || typeof item.id !== 'string' || typeof item.choice !== 'string' || !Number.isFinite(item.at)) continue
+    const isClear = item?.choice === undefined && item?.clear === true
+    if (!item || typeof item.id !== 'string' || (typeof item.choice !== 'string' && !isClear) || !Number.isFinite(item.at)) continue
     if (isLegacy && restoredLegacyPresses.has(item.id)) continue
     if (isLegacy) restoredLegacyPresses.add(item.id)
     if (pending.has(item.id)) continue
     const to = sessionIdOf(item.to, redirectAliases)
     const toName = typeof item.toName === 'string' ? item.toName : typeof item.to === 'string' && to === undefined ? item.to :
       held?.yard?.decisions.find(one => one.id === item.id)?.askedByName ?? appSessions.find(row => row.session === to && row.name !== to)?.name ?? ''
-    const press: Pending = { id:item.id, choice:item.choice, to, toName, at:item.at, isProduction:item.isProduction === true }
+    const press: Pending = { id:item.id, ...(isClear ? {} : { choice:item.choice }), to, toName, at:item.at, isProduction:item.isProduction === true }
     pending.set(press.id,press)
     scheduleHeld($, press, repo.common)
   }
@@ -3418,7 +3516,7 @@ async function cancelHold($: EngineInterface, press: Pending | undefined, repo: 
     return
   }
   if (pending.get(press.id) === press) pending.delete(press.id)
-  sayInBand($,ticketBand.undone)
+  sayInBand($, press.choice === undefined ? ticketBand.clearUndone : ticketBand.undone)
 }
 
 // ---- Typed twins and the list --------------------------------------------------
@@ -3435,7 +3533,7 @@ export async function ticketCommand($: EngineInterface, args: string): Promise<s
     if (command.kind === 'list') {
       if (command.switch !== undefined) {
         if (!(await setTickets($, command.switch === 'on', repo))) return ticketSaid.notWritten
-        if (command.switch === 'on') await registerTicketTool($)
+        if (command.switch === 'on') await registerTicketTool($, repo.common)
         await readTicketLog($, repo)
         const now = await $.clock.now()
         await composeTicketGit($, now)
@@ -3611,7 +3709,7 @@ async function promptFromStore($: EngineInterface, cwd: string): Promise<PromptN
   const first = saved && resolveStoredSessions(saved, desktopAliases)
   const isGuided = !!first?.guided && first.session === session
   if (isGuided && next && settings && settings.guide !== 'Skip') return 'unread'
-  if (on) await registerTicketTool($)
+  if (on) await registerTicketTool($, repo.common)
   const events = on ? await loadTickets($, repo) : []
   if (await chatFolder($) !== cwd) return 'unread'
   if (!on) return isGuided && settings?.release ? { text: setupWords.releasePrompt(settings.release), approvals: settings.approvals } : undefined
@@ -3846,17 +3944,12 @@ type WatchedCall = { common: string; raised?: Promise<AskedEvent | undefined>; h
 const watchingCalls = new Map<string, WatchedCall>()
 /** The wrap-up asks and start cards this turn filed: a prompt typed mid-turn does not supersede them, the next turn's prompt does. */
 const turnAsks = new Set<string>()
-/** T383: the asks this turn filed with the ask tool, and the filed asks a suppressed next-step question repeated (one question to the person). */
-const turnFiled = new Set<string>()
-// shortcut: the link lives in memory, so a mod reload between the turn and the person's reply drops it from the note; store it on the ask if that turns up.
-const repeatedAsks = new Set<string>()
 
 export const loggedTests = (now: number): number => eventCount(sharedEntries, session ?? '', 'test-run', now)
 
 /** A new turn of this chat's own loop starts clean. */
 export function turnWatchStart(): void {
   watch = freshWatch()
-  turnFiled.clear()
 }
 
 /** Whether the call is itself a question, a start card or a helper's launch: its record is written before the call goes on, however long the read takes. */
@@ -3874,8 +3967,6 @@ export async function watchCall($: EngineInterface, tool: string, input: Record<
   watchingCalls.set(id, active)
   // A wrap_up's ask is not filed again when this turn already filed its own ask.
   const filed = toolWait(tool, input, by, at, loop === undefined && watch.asked)
-  // T383: the next-step question it drops is the filed ask's copy, so a typed reply to it names the filed ask to the chat.
-  if (loop === undefined && watch.asked && tool === 'mcp__ccd_turn__wrap_up' && toolLeavesWait(tool, input)) for (const one of turnFiled) repeatedAsks.add(one)
   const wait = filed === undefined ? undefined : withCardText(filed, input)
   if (wait !== undefined) {
     active.raised = storeAsk($, wait, repo)
@@ -3935,6 +4026,10 @@ export async function finishCall($: EngineInterface, tool: string, input: Record
     await readLog($, repo)
     const now = await $.clock.now()
     const by = await byThis($, repo)
+    // T566: the person cleared this card's row while the chat looked gone, then answered the card: the answer is what the chat is told.
+    if (wait !== undefined && by !== undefined && !cardDismissed(result) && clearedQuestions(logEvents, by.session).some(one => waitKey(one) === waitKey(wait))) {
+      await appendLog($, [{ kind: 'delivered', id: wait.id, at: now, by, version: waitVersion(wait), cleared: true }], now, repo)
+    }
     const closed = by === undefined ? undefined : productionCardClose(logEvents, by, now, result, input.questions)
     if (closed !== undefined) await writeCloses($, [closed], now, repo)
   }

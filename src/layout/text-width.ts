@@ -158,18 +158,18 @@ export function neonTitle(title: string, natural: number, available: number): { 
   return { text: '', length: undefined }
 }
 
-/** Preserve the car-width fit used while a train travels. */
-function rollingNeonTitle(title: string, natural: number, available: number) {
+/** Preserve the car-width fit used while a train travels. A parked car's last resort cuts the same way, to its own squeeze. */
+function rollingNeonTitle(title: string, natural: number, available: number, ratio: number = neonLimits.rollingTitleRatio) {
   const room = Math.floor(available * 100) / 100
   let text = title, width = natural
-  if (width * neonLimits.rollingTitleRatio > room) {
+  if (width * ratio > room) {
     const chars = graphemes(title)
     const minimum = neonLimits.rollingTitleMinChars
     let word = '', prefix = ''
     for (let i = 0; i < chars.length - 1; i++) {
       prefix += chars[i]
       if (i + 1 < minimum || /\s/u.test(chars[i])) continue
-      if (neonTitleAdvance(prefix + ellipsis) * neonLimits.rollingTitleRatio > room) break
+      if (neonTitleAdvance(prefix + ellipsis) * ratio > room) break
       if (/[-/]/u.test(chars[i]) || /\s/u.test(chars[i + 1])) word = prefix
       text = prefix + ellipsis
     }
@@ -178,6 +178,20 @@ function rollingNeonTitle(title: string, natural: number, available: number) {
     width = neonTitleAdvance(text)
   }
   return { text, length: width > room ? Math.max(0, room) : undefined }
+}
+
+/** T563: a parked car always shows some of its name: the whole-word cut, else the travelling car's plain cut, its ink inside the room. */
+export function restingNeonTitle(title: string, natural: number, available: number): { text: string; length: number | undefined } {
+  const parked = neonTitle(title, natural, available)
+  if (parked.text) return parked
+  const room = Math.floor(available * 100) / 100
+  const { text } = rollingNeonTitle(title, natural, room, neonLimits.titleRatio)
+  const advance = neonTitleAdvance(text)
+  const ink = Math.max(advance, textWidth(text, 'words', neonLimits.titleWeight, neonLimits.titleSize))
+  if (ink <= room) return { text, length: undefined }
+  const length = Math.floor(room * advance / ink * 100) / 100
+  // Even the shortest plain cut would be squeezed past a parked car's limit.
+  return length >= advance * neonLimits.titleRatio ? { text, length } : parked
 }
 
 /** The left edge of the rider and its shadow leave this much room for a roof tag. */

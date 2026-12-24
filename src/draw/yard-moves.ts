@@ -83,7 +83,8 @@ export function yardMapMoves(map: YardMap, before?: YardMap): Transfer[] {
     const to = queue.get(from.key)
     const lane = before.yard.lanes[from.lane]?.id
     if (lane !== undefined && released.has(lane) && !tips.has(from.key)) {
-      moves.push({kind:'release', from, to:{...from, x:map.release.x, y:map.release.y}, duration:g.releaseMs})
+      // T563: a queue car can be longer than the Release car, so it rolls in nose to nose.
+      moves.push({kind:'release', from, to:{...from, x:map.release.x + map.release.w - from.w, y:map.release.y}, duration:g.releaseMs})
     } else if (to && moved(from, to) && tips.get(from.key) === priorTips.get(from.key)) {
       moves.push({kind:'reflow', from, to, duration:g.resortMs})
     }

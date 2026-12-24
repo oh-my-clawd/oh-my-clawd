@@ -1,6 +1,6 @@
 import type { Actor, Branch, Decision, Yard, YardEvent } from '../types/yard.ts'
 import type { Ticket } from '../types/tickets.ts'
-import { waitsStopAt } from './decisions.ts'
+import { goesAhead, waitsStopAt } from './decisions.ts'
 import { LAST_SEEN_MS } from './heartbeat.ts'
 import { isEmptyAgentBranch } from './git/parse.ts'
 import { orderedOpenWaits, signalTitle } from './signals.ts'
@@ -50,7 +50,7 @@ export function branchRows(yard: Yard): BranchRow[] {
     const proceeding = !decision && decisions.filter(d => d.settledAt === undefined && d.answer?.is === 'go')
       .sort((a, b) => b.answer!.at - a.answer!.at)[0]
     // A branch that clashes with another open branch is not safe to merge, however cleanly it meets main (T92).
-    const mergeWait = open.some(merging) || !!proceeding && merging(proceeding) ||
+    const mergeWait = open.some(merging) || !!proceeding && merging(proceeding) && goesAhead(proceeding) ||
       ticket?.stage === 'review' && verdictOf(branch) === 'clean' && !paired.has(branch.name)
     const live = onBranch.some(a => a.status === 'working' || a.status === 'waiting-on-you' ||
       a.seenAt !== undefined && yard.at - a.seenAt <= g.branchAgeMs)
